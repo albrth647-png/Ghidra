@@ -1,0 +1,142 @@
+# Re-decompila el WASM de CapCut con NotDec/WaDec para recuperar nombres de funciones.
+# wasm-decompile (wabt) produce f0, f1, f2... (sin nombres).
+# NotDec/WaDec recuperan nombres originales y estructuras de datos.
+name: REA-NotDec-WASM
+
+on:
+  workflow_dispatch:
+    inputs:
+      wasm_url:
+        description: "URL del WASM de CapCut"
+        required: false
+        default: "https://sf16-web-tos-buz.capcutcdn-us.com/obj/capcut-web-buz-tx/ies/lvweb/video_online/static/wasm/vesdk-lvapi.44cd84f4.wasm"
+        type: string
+      tool:
+        description: "Herramienta de decompilacion"
+        required: true
+        type: choice
+        options:
+          - notdec
+          - wadec
+          - both
+
+jobs:
+  decompile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Instalar dependencias
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake git wget python3 python3-pip \
+            libz-dev libssl-dev
+
+      - name: Descargar WASM
+        run: |
+          mkdir -p /tmp/wasm
+          curl -fsSL -o /tmp/wasm/capcut.wasm "${{ inputs.wasm_url }}"
+          ls -la /tmp/wasm/
+          sha256sum /tmp/wasm/capcut.wasm
+
+      - name: Instalar NotDec
+        if: ${{ inputs.tool == 'notdec' || inputs.tool == 'both' }}
+        run: |
+          cd /tmp
+          git clone --depth 1 https://github.com/vul337/NotDec.git notdec 2>/dev/null || echo "Clone failed, trying alternative"
+          if [ -d /tmp/notdec ]; then
+            cd /tmp/notdec
+            mkdir -p build && cd build
+            cmake .. 2>&1 | tail -5
+            make -j$(nproc) 2>&1 | tail -10
+            ls -la /tmp/notdec/build/ 2>/dev/null || echo "Build may have failed"
+          fi
+
+      - name: Instalar WaDec
+        if: ${{ inputs.tool == 'wadec' || inputs.tool == 'both' }}
+        run: |
+          cd /tmp
+          git clone --depth 1 https://github.com/vul337/WaDec.git wadec 2>/dev/null || echo "Clone failed"
+          if [ -d /tmp/wadec ]; then
+            cd /tmp/wadec
+            ls -la
+            # WaDec es un plugin de IDA Pro, no standalone
+            echo "WaDec requiere IDA Pro. Se documenta la estructura para uso manual."
+          fi
+
+      - name: Decompilar con NotDec
+        if: ${{ inputs.tool == 'notdec' || inputs.tool == 'both' }}
+        run: |
+          if [ -f /tmp/notdec/build/notdec ]; then
+            /tmp/notdec/build/notdec /tmp/wasm/capcut.wasm -o /tmp/decompiled.c 2>&1 | tail -20
+            echo "Decompilacion completada"
+            wc -l /tmp/decompiled.c 2>/dev/null
+            head -50 /tmp/decompiled.c 2>/dev/null
+          else
+            echo "NotDec no se compilo correctamente. Se documenta para uso manual."
+            echo "Repo: https://github.com/vul337/NotDec"
+            echo "Requiere: CMake, Clang, LLVM"
+          fi
+
+      - name: Analizar funciones decompiladas
+        run: |
+          mkdir -p /tmp/analysis
+          if [ -f /tmp/decompiled.c ]; then
+            # Extraer nombres de funciones
+            grep -oE '[a-zA-Z_][a-zA-Z0-9_]*\s*\(' /tmp/decompiled.c | sort -u > /tmp/analysis/functions.txt
+            echo "Funciones encontradas: $(wc -l < /tmp/analysis/functions.txt)"
+            # Buscar nombres relacionados con Amaz
+            grep -i 'amaz\|render\|shader\|material\|brush' /tmp/analysis/functions.txt > /tmp/analysis/amaz-functions.txt || true
+            echo "Funciones Amaz: $(wc -l < /tmp/analysis/amaz-functions.txt)"
+            # Buscar strings en el codigo decompilado
+            grep -oE '"[^"]{6,}"' /tmp/decompiled.c | sort -u > /tmp/analysis/strings.txt
+            echo "Strings: $(wc -l < /tmp/analysis/strings.txt)"
+          else
+            echo "No hay codigo decompilado. Se documenta el proceso manual."
+            cat > /tmp/analysis/README.md << 'EOF'
+# NotDec/WaDec — Decompilacion WASM avanzada
+
+## NotDec
+- Repo: https://github.com/vul337/NotDec
+- Requiere: CMake, Clang, LLVM
+- Uso: `notdec input.wasm -o output.c`
+- Recupera nombres de funciones y estructuras
+
+## WaDec
+- Repo: https://github.com/vul337/WaDec
+- Requiere: IDA Pro (plugin)
+- No es standalone
+
+## Proceso manual
+1. Clonar NotDec
+2. Compilar con CMake + Clang
+3. Ejecutar sobre el WASM de CapCut
+4. Analizar el C decompilado con grep/ripgrep
+
+## Diferencia con wasm-decompile (wabt)
+- wabt: produce f0, f1, f2... (sin nombres)
+- NotDec: recupera nombres originales, estructuras, tipos
+EOF
+          fi
+
+      - name: Empaquetar resultados
+        run: |
+          cd /tmp/analysis
+          ls -la
+          find . -type f -size +1M -delete
+
+      - name: Subir artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: notdec-wasm-analysis
+          path: /tmp/analysis/
+          retention-days: 7
+          if-no-files-found: warn

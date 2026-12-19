@@ -1,0 +1,114 @@
+# Compara strings del WASM de CapCut (web) con el DLL de CapCut (desktop).
+# Requiere que ambos analisis se hayan ejecutado antes.
+# Descarga los artifacts y compara para encontrar APIs solo-desktop.
+name: REA-Compare-WASM-Desktop
+
+on:
+  workflow_dispatch:
+    inputs:
+      wasm_artifact_url:
+        description: "URL del artifact del WASM (deep analysis)"
+        required: false
+        type: string
+      dll_artifact_url:
+        description: "URL del artifact del DLL (capcut-dll-analysis)"
+        required: false
+        type: string
+
+jobs:
+  comparar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Preparar
+        run: mkdir -p /tmp/wasm /tmp/dll /tmp/analysis
+
+      - name: Descargar WASM strings (si URL proporcionada)
+        if: ${{ inputs.wasm_artifact_url != '' }}
+        run: |
+          curl -fsSL -o /tmp/wasm-artifact.zip "${{ inputs.wasm_artifact_url }}" || echo "No se pudo descargar"
+          if [ -f /tmp/wasm-artifact.zip ]; then
+            unzip -q /tmp/wasm-artifact.zip -d /tmp/wasm/
+          fi
+
+      - name: Descargar DLL strings (si URL proporcionada)
+        if: ${{ inputs.dll_artifact_url != '' }}
+        run: |
+          curl -fsSL -o /tmp/dll-artifact.zip "${{ inputs.dll_artifact_url }}" || echo "No se pudo descargar"
+          if [ -f /tmp/dll-artifact.zip ]; then
+            unzip -q /tmp/dll-artifact.zip -d /tmp/dll/
+          fi
+
+      - name: Buscar artifacts locales
+        run: |
+          # Si no se proporcionaron URLs, buscar en el repo
+          if [ ! -f /tmp/wasm/all-strings.txt ] && [ ! -f /tmp/wasm/full-strings.txt ]; then
+            echo "No hay strings de WASM. Ejecuta primero rea-web-capcut-deep.yml"
+          fi
+          if [ ! -f /tmp/dll/all-strings.txt ]; then
+            echo "No hay strings de DLL. Ejecuta primero rea-ghidra-capcut-dll.yml"
+          fi
+          ls -la /tmp/wasm/ /tmp/dll/ 2>/dev/null || true
+
+      - name: Comparar strings WASM vs DLL
+        run: |
+          mkdir -p /tmp/analysis
+          # Encontrar los archivos de strings
+          WASM_STRINGS=$(find /tmp/wasm -name "*.txt" -path "*strings*" | head -1)
+          DLL_STRINGS=$(find /tmp/dll -name "*.txt" -path "*strings*" | head -1)
+          
+          if [ -n "$WASM_STRINGS" ] && [ -n "$DLL_STRINGS" ]; then
+            sort -u "$WASM_STRINGS" > /tmp/analysis/wasm-sorted.txt
+            sort -u "$DLL_STRINGS" > /tmp/analysis/dll-sorted.txt
+            # Strings solo en DLL (desktop-only APIs)
+            comm -13 /tmp/analysis/wasm-sorted.txt /tmp/analysis/dll-sorted.txt > /tmp/analysis/desktop-only.txt
+            # Strings solo en WASM (web-only APIs)
+            comm -23 /tmp/analysis/wasm-sorted.txt /tmp/analysis/dll-sorted.txt > /tmp/analysis/web-only.txt
+            # Strings compartidos
+            comm -12 /tmp/analysis/wasm-sorted.txt /tmp/analysis/dll-sorted.txt > /tmp/analysis/shared.txt
+            
+            echo "=== COMPARACION ===" > /tmp/analysis/summary.txt
+            echo "Strings WASM: $(wc -l < /tmp/analysis/wasm-sorted.txt)" >> /tmp/analysis/summary.txt
+            echo "Strings DLL: $(wc -l < /tmp/analysis/dll-sorted.txt)" >> /tmp/analysis/summary.txt
+            echo "Compartidos: $(wc -l < /tmp/analysis/shared.txt)" >> /tmp/analysis/summary.txt
+            echo "Solo desktop: $(wc -l < /tmp/analysis/desktop-only.txt)" >> /tmp/analysis/summary.txt
+            echo "Solo web: $(wc -l < /tmp/analysis/web-only.txt)" >> /tmp/analysis/summary.txt
+            
+            echo "=== TOP 50 STRINGS SOLO DESKTOP ===" >> /tmp/analysis/summary.txt
+            head -50 /tmp/analysis/desktop-only.txt >> /tmp/analysis/summary.txt
+          else
+            echo "No se encontraron archivos de strings para comparar." > /tmp/analysis/summary.txt
+            echo "WASM: $WASM_STRINGS" >> /tmp/analysis/summary.txt
+            echo "DLL: $DLL_STRINGS" >> /tmp/analysis/summary.txt
+          fi
+
+      - name: Buscar APIs clave en desktop-only
+        run: |
+          echo "=== APIs de cifrado/serializacion (solo desktop) ===" > /tmp/analysis/crypto-apis.txt
+          grep -i 'serializ\|encrypt\|decrypt\|cipher\|aes\|rsa\|base64' /tmp/analysis/desktop-only.txt >> /tmp/analysis/crypto-apis.txt 2>/dev/null || true
+          echo "=== Render graph (solo desktop) ===" > /tmp/analysis/render-apis.txt
+          grep -i 'render.*graph\|command.*buffer\|material.*prop\|blend.*mode\|bloom\|shader' /tmp/analysis/desktop-only.txt >> /tmp/analysis/render-apis.txt 2>/dev/null || true
+          echo "=== Funciones Amaz (solo desktop) ===" > /tmp/analysis/amaz-apis.txt
+          grep -i 'amaz' /tmp/analysis/desktop-only.txt >> /tmp/analysis/amaz-apis.txt 2>/dev/null || true
+
+      - name: Empaquetar
+        run: |
+          cd /tmp/analysis
+          find . -type f -size +2M -delete
+          ls -la
+
+      - name: Subir artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-desktop-comparison
+          path: /tmp/analysis/
+          retention-days: 7
+          if-no-files-found: warn

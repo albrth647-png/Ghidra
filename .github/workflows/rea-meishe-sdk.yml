@@ -1,0 +1,90 @@
+# Analiza el SDK de Meishe y el formato .template.
+# El usuario proporciona la URL del SDK o del archivo .template.
+# Todo corre en GitHub Actions. Solo se sube un artifact minimo.
+name: REA-Meishe-SDK
+
+on:
+  workflow_dispatch:
+    inputs:
+      sdk_url:
+        description: "URL del SDK de Meishe o archivo .template"
+        required: true
+        type: string
+      analysis_type:
+        description: "Tipo de analisis"
+        required: true
+        type: choice
+        options:
+          - template-format
+          - sdk-strings
+          - both
+
+jobs:
+  analizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Preparar
+        run: mkdir -p /tmp/meishe /tmp/analysis
+
+      - name: Descargar
+        run: |
+          curl -fsSL -o /tmp/meishe/sdk.zip "${{ inputs.sdk_url }}" || \
+          curl -fsSL -o /tmp/meishe/sdk.bin "${{ inputs.sdk_url }}"
+          ls -la /tmp/meishe/
+          file /tmp/meishe/* 2>/dev/null || true
+
+      - name: Analizar formato .template
+        if: ${{ inputs.analysis_type == 'template-format' || inputs.analysis_type == 'both' }}
+        run: |
+          cd /tmp/meishe
+          # Detectar tipo de archivo
+          file * > /tmp/analysis/filetype.txt
+          cat /tmp/analysis/filetype.txt
+          # Extraer strings
+          for f in *; do
+            if file "$f" | grep -q "text\|JSON\|XML"; then
+              echo "=== $f (text) ===" >> /tmp/analysis/text-files.txt
+              head -50 "$f" >> /tmp/analysis/text-files.txt
+            else
+              echo "=== $f (binary) ===" >> /tmp/analysis/binary-files.txt
+              strings -n 4 "$f" | head -200 >> /tmp/analysis/binary-strings.txt
+            fi
+          done
+          # Buscar magic bytes
+          xxd -l 64 /tmp/meishe/* 2>/dev/null | head -20 > /tmp/analysis/hexdump.txt || true
+
+      - name: Analizar strings del SDK
+        if: ${{ inputs.analysis_type == 'sdk-strings' || inputs.analysis_type == 'both' }}
+        run: |
+          cd /tmp/meishe
+          for f in *; do
+            strings -n 4 "$f" 2>/dev/null >> /tmp/analysis/all-strings.txt
+          done
+          sort -u /tmp/analysis/all-strings.txt > /tmp/analysis/unique-strings.txt
+          echo "Total strings: $(wc -l < /tmp/analysis/unique-strings.txt)"
+          # Buscar APIs de template
+          grep -i 'template\|effect\|transition\|filter\|lut\|mask' /tmp/analysis/unique-strings.txt > /tmp/analysis/template-apis.txt || true
+          echo "Template APIs: $(wc -l < /tmp/analysis/template-apis.txt)"
+
+      - name: Empaquetar
+        run: |
+          cd /tmp/analysis
+          find . -type f -size +1M -delete
+          ls -la
+
+      - name: Subir artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: meishe-sdk-analysis
+          path: /tmp/analysis/
+          retention-days: 7
+          if-no-files-found: warn

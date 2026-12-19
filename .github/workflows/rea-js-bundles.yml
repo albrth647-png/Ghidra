@@ -1,0 +1,118 @@
+# Analiza bundles JS adicionales de CapCut Web que no se cubrieron en el analisis profundo.
+# Descarga los bundles en GitHub Actions, extrae strings, endpoints, feature flags y APIs ocultas.
+# Solo se sube un artifact minimo (KB).
+name: REA-JS-Bundles
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle:
+        description: "Bundle a analizar"
+        required: true
+        type: choice
+        options:
+          - wasm-preloader
+          - editor-worker
+          - all-known
+      custom_url:
+        description: "URL custom de un bundle JS (opcional, deja vacio si usas choice)"
+        required: false
+        type: string
+
+jobs:
+  analizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Preparar directorio
+        run: mkdir -p /tmp/bundles /tmp/analysis
+
+      - name: Descargar bundles
+        run: |
+          BASE="https://sf16-web-tos-buz.capcutcdn-us.com/obj/capcut-web-buz-tx/ies/lvweb/video_online/static"
+          case "${{ inputs.bundle }}" in
+            wasm-preloader)
+              curl -fsSL -o /tmp/bundles/wasm-preloader.js "$BASE/js/wasmPreloader.0d8f4a2b.js" || echo "URL puede haber cambiado"
+              ;;
+            editor-worker)
+              # Buscar worker en el bundle principal
+              echo "Se analizara en el paso de extraccion"
+              ;;
+            all-known)
+              # Descargar todos los bundles conocidos
+              curl -fsSL -o /tmp/bundles/editor.js "$BASE/js/editor.87548950fd.js" || echo "skip"
+              curl -fsSL -o /tmp/bundles/wasm-preloader.js "$BASE/js/wasmPreloader.0d8f4a2b.js" || echo "skip"
+              ;;
+          esac
+          # Si hay URL custom, descargarla
+          if [ -n "${{ inputs.custom_url }}" ]; then
+            curl -fsSL -o /tmp/bundles/custom.js "${{ inputs.custom_url }}"
+          fi
+          ls -la /tmp/bundles/
+
+      - name: Extraer strings y analizar
+        run: |
+          cd /tmp/bundles
+          for f in *.js; do
+            echo "=== $f ===" >> /tmp/analysis/summary.txt
+            echo "Size: $(wc -c < $f) bytes" >> /tmp/analysis/summary.txt
+            # Extraer todas las strings (min 4 chars)
+            grep -oE '"[^"]{4,}"' "$f" | sort -u >> /tmp/analysis/strings_$f.txt
+            # Extraer URLs/endpoints
+            grep -oE 'https?://[^"'\'' ]+' "$f" | sort -u >> /tmp/analysis/urls_$f.txt
+            # Extraer feature flags (patron FEATURE_ o enable_)
+            grep -oE 'FEATURE_[A-Z_]+|enable_[a-z_]+' "$f" | sort -u >> /tmp/analysis/flags_$f.txt
+            # Extraer nombres de API/métodos (camelCase con paréntesis)
+            grep -oE '[a-zA-Z_][a-zA-Z0-9_]*\(' "$f" | sort -u | head -200 >> /tmp/analysis/methods_$f.txt
+          done
+          echo "Analisis completado"
+
+      - name: Buscar APIs ocultas (TTS, export, efectos)
+        run: |
+          cd /tmp/bundles
+          echo "=== TTS / WebSocket ===" > /tmp/analysis/tts.txt
+          grep -oiE 'wss?://[^"'\'' ]*tts[^"'\'' ]*|TTS[^"'\'' ]*|websocket[^"'\'' ]*' *.js | sort -u >> /tmp/analysis/tts.txt || true
+          echo "=== Export pipeline ===" > /tmp/analysis/export.txt
+          grep -oiE 'ffmpeg|mux|export[^"'\'' ]*|render[^"'\'' ]*pipeline' *.js | sort -u >> /tmp/analysis/export.txt || true
+          echo "=== Effect chain ===" > /tmp/analysis/effects.txt
+          grep -oiE 'bloom|blur|glow|blend|composite|material|shader' *.js | sort -u >> /tmp/analysis/effects.txt || true
+          echo "=== Color grading ===" > /tmp/analysis/color.txt
+          grep -oiE 'colorAdjust|colorMatch|colorWheel|hsl|lut|curves' *.js | sort -u >> /tmp/analysis/color.txt || true
+          echo "=== Audio mixing ===" > /tmp/analysis/audio.txt
+          grep -oiE 'audioMix|beatDetect|pitchShift|panning|compressor' *.js | sort -u >> /tmp/analysis/audio.txt || true
+
+      - name: Comparar con WASM strings (si existen)
+        run: |
+          # Buscar strings que estan en JS pero no en WASM (APIs JS-only)
+          if [ -f /tmp/deep-evidence/full-strings.txt ]; then
+            echo "Comparando con WASM strings..."
+            # Extraer strings del JS y comparar
+            cat /tmp/bundles/*.js | grep -oE '"[^"]{6,}"' | sort -u > /tmp/analysis/js-strings.txt
+            comm -23 /tmp/analysis/js-strings.txt <(sort /tmp/deep-evidence/full-strings.txt) > /tmp/analysis/js-only-strings.txt || true
+            echo "Strings solo en JS: $(wc -l < /tmp/analysis/js-only-strings.txt)"
+          else
+            echo "No hay WASM strings para comparar"
+          fi
+
+      - name: Empaquetar resultados
+        run: |
+          cd /tmp/analysis
+          # Limitar tamaño: solo archivos pequeños
+          find . -type f -size +1M -delete
+          ls -la
+
+      - name: Subir artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: js-bundles-analysis
+          path: /tmp/analysis/
+          retention-days: 7
+          if-no-files-found: warn
