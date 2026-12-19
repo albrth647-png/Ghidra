@@ -1,6 +1,6 @@
 # Workflow: reverse engineering de CapCut Web (vesdk-lvapi.wasm + JS bundles).
 #
-# TODO lo pesado corre en el runner de GitHub Actions. Nada se descarga local.
+# Todo lo pesado corre en el runner de GitHub Actions. Nada se descarga local.
 # Solo se suben resultados minimos (KB a pocos MB) como artifact.
 #
 # USO:
@@ -63,52 +63,53 @@ jobs:
         if: inputs.target == 'all' || inputs.target == 'wasm'
         run: |
           cd /tmp/results/wasm
-          # Tabla de exports/imports (pequena)
           wasm-objdump -x /tmp/capcut-web/vesdk-lvapi.wasm > exports-full.txt 2>&1 || true
-          # Solo secciones de export e import
-          grep -A2 -B2 -iE 'export|import' exports-full.txt | head -500 > exports-imports.txt 2>/dev/null || true
-          # Lista de nombres exportados (funciones)
-          grep -iE 'func\[' exports-full.txt | head -200 > exported-funcs.txt 2>/dev/null || true
-          wc -l exports-full.txt exports-imports.txt exported-funcs.txt
-          echo "=== primeros exports ==="
-          head -40 exported-funcs.txt
-
-      - name: Decompilar WASM a WAT (solo firmas y nombres)
-        if: inputs.target == 'all' || inputs.target == 'wasm'
-        run: |
-          cd /tmp/results/wasm
-          # wasm2wat: texto completo pero lo filtramos por patrones de interes
-          wasm2wat /tmp/capcut-web/vesdk-lvapi.wasm --no-inline-exports 2>/dev/null | \
-            grep -iE 'func \$|export |import ' | head -2000 > wat-signatures.txt || true
-          wc -l wat-signatures.txt
-          echo "=== sample ==="
-          head -30 wat-signatures.txt
-
-      - name: Buscar patrones ocultos en WASM (strings + nombres)
-        if: inputs.target == 'all' || inputs.target == 'wasm'
-        run: |
-          cd /tmp/results/wasm
-          # Extraer strings del binario WASM (data section)
+          grep -iE 'Export\[' exports-full.txt | head -5 > exports-summary.txt 2>/dev/null || true
+          # Contar exports
+          grep -c 'func\[' exports-full.txt > export-count.txt 2>/dev/null || true
+          # Strings del binario con patrones de interes
           strings /tmp/capcut-web/vesdk-lvapi.wasm | \
-            grep -iE 'render|shader|material|pass|texture|encrypt|decrypt|template|serialized|lvve|frame|buffer|glsl|uniform|vertex|fragment|webgl|canvas' | \
+            grep -iE 'render|shader|material|pass|texture|encrypt|decrypt|template|serialized|lvve|frame|buffer|glsl|uniform|vertex|fragment|webgl|canvas|Amaz' | \
             sort -u | head -500 > strings-interesting.txt
-          wc -l strings-interesting.txt
-          echo "=== strings sample ==="
-          head -40 strings-interesting.txt
+          wc -l strings-interesting.txt exports-full.txt
 
-      - name: Decompilar WASM (funciones clave via wasm-decompile + grep)
+      - name: Decompilar WASM (wasm-decompile)
         if: inputs.target == 'all' || inputs.target == 'wasm'
         run: |
           cd /tmp/results/wasm
-          # Decompilar completo a archivo temporal (en runner, no en repo)
-          wasm-decompile /tmp/capcut-web/vesdk-lvapi.wasm -o /tmp/capcut-web/vesdk-lvapi-decompiled.c 2>&1 | tail -5 || true
-          ls -lh /tmp/capcut-web/vesdk-lvapi-decompiled.c 2>/dev/null || echo "decompile failed"
-          # Extraer solo funciones con nombres de interes (render, shader, material, etc.)
-          if [ -f /tmp/capcut-web/vesdk-lvapi-decompiled.c ]; then
-            grep -n -i -E 'render|shader|material|pass|texture|encrypt|decrypt|template|serialized|lvve|framebuffer|uniform' \
-              /tmp/capcut-web/vesdk-lvapi-decompiled.c | head -300 > decompiled-key-refs.txt
+          echo "=== wasm-decompile ==="
+          wasm-decompile /tmp/capcut-web/vesdk-lvapi.wasm -o /tmp/results/wasm/vesdk-lvapi-decompiled.c 2>&1 | tail -20 || true
+          if [ -f /tmp/results/wasm/vesdk-lvapi-decompiled.c ]; then
+            echo "Decompiled size:"
+            wc -l /tmp/results/wasm/vesdk-lvapi-decompiled.c
+            wc -c /tmp/results/wasm/vesdk-lvapi-decompiled.c
+            # Extraer funciones con nombres de interes
+            grep -n -i -E 'render|shader|material|pass|texture|encrypt|decrypt|template|serialized|lvve|framebuffer|uniform|Amaz|command|blend' \
+              /tmp/results/wasm/vesdk-lvapi-decompiled.c | head -500 > decompiled-key-refs.txt
             wc -l decompiled-key-refs.txt
+            # Primeras 200 lineas para contexto
+            head -200 /tmp/results/wasm/vesdk-lvapi-decompiled.c > decompiled-head.txt
+          else
+            echo "wasm-decompile produced no output"
+            echo "trying wasm-decompile with -- (no -o flag)..."
+            wasm-decompile /tmp/capcut-web/vesdk-lvapi.wasm 2>&1 | head -200 > decompiled-head.txt || true
           fi
+
+      - name: wasm2wat (formato de funciones)
+        if: inputs.target == 'all' || inputs.target == 'wasm'
+        run: |
+          cd /tmp/results/wasm
+          echo "=== wasm2wat raw head ==="
+          wasm2wat /tmp/capcut-web/vesdk-lvapi.wasm 2>/tmp/results/wasm/wasm2wat-stderr.txt | head -30 > wat-raw-head.txt || true
+          echo "stderr:"
+          head -10 /tmp/results/wasm/wasm2wat-stderr.txt 2>/dev/null || true
+          echo "raw head:"
+          cat /tmp/results/wasm/wat-raw-head.txt
+          echo "=== filtering ==="
+          wasm2wat /tmp/capcut-web/vesdk-lvapi.wasm 2>/dev/null | grep -iE 'func |export |import ' | head -2000 > wat-functions.txt || true
+          wc -l wat-functions.txt
+          echo "=== sample ==="
+          head -20 wat-functions.txt
 
       # ------------------------------------------------------------------
       # JS bundles: descargar y analizar en el runner
@@ -117,10 +118,8 @@ jobs:
         if: inputs.target == 'all' || inputs.target == 'js-bundles'
         run: |
           mkdir -p /tmp/capcut-js /tmp/results/js
-          # wasmPreloader (pequeno, revela como carga el WASM)
           curl -fsSL -o /tmp/capcut-js/wasmPreloader.js \
             "https://sf16-web-tos-buz.capcutcdn-us.com/obj/capcut-web-buz-tx/ies/lvweb/video_online/static/sidecode/wasmPreloader.e6cf4402d3.js" || true
-          # editor bundle (3.3 MB)
           curl -fsSL -o /tmp/capcut-js/editor.js \
             "https://sf16-web-tos-buz.capcutcdn-us.com/obj/capcut-web-buz-tx/ies/lvweb/video_online/static/js/editor.87548950fd.js" || true
           ls -lh /tmp/capcut-js/
@@ -129,33 +128,20 @@ jobs:
         if: inputs.target == 'all' || inputs.target == 'js-bundles'
         run: |
           cd /tmp/capcut-js
-          # URLs/endpoints
           rg -o 'https?://[^"'"'"' ]+' . 2>/dev/null | sort -u > /tmp/results/js/urls.txt || true
-          # Patrones de interes
           rg -io 'vesdk[^"'"'"' ]*|template[^"'"'"' ]*|encrypt[^"'"'"' ]*|decrypt[^"'"'"' ]*|render[^"'"'"' ]*|shader[^"'"'"' ]*|material[^"'"'"' ]*|lvve[^"'"'"' ]*|EncryptUtils[^"'"'"' ]*|api[^"'"'"' ]*|endpoint[^"'"'"' ]*|fetch[^"'"'"' ]*|wasm[^"'"'"' ]*' . 2>/dev/null | sort -u > /tmp/results/js/strings-interesting.txt || true
-          # Referencias a WASM
           rg -o 'vesdk-lvapi[^"'"'"' ]*' . 2>/dev/null | sort -u > /tmp/results/js/wasm-refs.txt || true
-          # Buscar %SerializedFormat%
           rg -o '%SerializedFormat%[^"'"'"' ]*' . 2>/dev/null | sort -u > /tmp/results/js/serialized-format.txt || true
-          # Buscar nombres de funciones exportadas del WASM referenciadas en JS
           rg -o 'lvapi[^"'"'"' ]*' . 2>/dev/null | sort -u | head -100 > /tmp/results/js/lvapi-refs.txt || true
           wc -l /tmp/results/js/*
-          echo "=== urls sample ==="
-          head -30 /tmp/results/js/urls.txt
-          echo "=== wasm refs ==="
-          cat /tmp/results/js/wasm-refs.txt
 
       - name: Buscar patrones avanzados en JS (hidden APIs, feature flags)
         if: inputs.target == 'all' || inputs.target == 'js-bundles'
         run: |
           cd /tmp/capcut-js
-          # Buscar feature flags / ab tests / hidden features
           rg -io '(feature|flag|abtest|experiment|hidden|premium|pro|vip|unlock)[^"'"'"' ]*' . 2>/dev/null | sort -u | head -100 > /tmp/results/js/feature-flags.txt || true
-          # Buscar referencias a render graph / passes / materials
           rg -io '(pass|renderTarget|framebuffer|material|uniform|shader|texture)[^"'"'"' ]*' . 2>/dev/null | sort -u | head -100 > /tmp/results/js/render-refs.txt || true
           wc -l /tmp/results/js/feature-flags.txt /tmp/results/js/render-refs.txt
-          echo "=== feature flags sample ==="
-          head -30 /tmp/results/js/feature-flags.txt
 
       # ------------------------------------------------------------------
       # Subir solo resultados minimos
