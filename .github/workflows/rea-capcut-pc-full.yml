@@ -22,7 +22,7 @@ on:
 jobs:
   analizar:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 350
 
     steps:
       - uses: actions/checkout@v4
@@ -57,7 +57,7 @@ jobs:
           path: ~/ghidra
           key: ghidra-12.2-2c2cd776
 
-      - name: Instalar Ghidra 12.1.4
+      - name: Instalar Ghidra 12.2
         run: |
           if [ ! -d "$HOME/ghidra" ]; then
             curl -fsSL -o "$RUNNER_TEMP/ghidra.zip" \
@@ -140,9 +140,12 @@ jobs:
           fi
           echo "MAIN_DLL=$MAIN_DLL" >> $GITHUB_ENV
           ls -lh "$MAIN_DLL" 2>/dev/null || echo "No se encontro DLL principal"
-          # Tambien guardar VECreator para analisis secundario
+          # Tambien guardar VECreator y audioeffect para analisis
           VECREATOR=$(find /tmp/capcut -iname "VECreator.dll" 2>/dev/null | head -1)
           echo "VECREATOR=$VECREATOR" >> $GITHUB_ENV
+          AUDIO_DLL=$(find /tmp/capcut -iname "audioeffect.dll" 2>/dev/null | head -1)
+          echo "AUDIO_DLL=$AUDIO_DLL" >> $GITHUB_ENV
+          echo "AUDIO_DLL=$AUDIO_DLL"
 
       - name: Extraer strings del DLL principal
         run: |
@@ -165,16 +168,96 @@ jobs:
             echo "No DLL found" > /tmp/analysis/error.txt
           fi
 
-      - name: Analizar con Ghidra (funciones y exports)
-        if: ${{ env.MAIN_DLL != '' }}
+      - name: "Analizar con Ghidra: audioeffect.dll (prueba rapida)"
+        if: ${{ env.AUDIO_DLL != '' }}
+        continue-on-error: true
         env:
           GHIDRA_INSTALL_DIR: /home/runner/ghidra
-          REA_GHIDRA_STARTUP_TIMEOUT_MS: '1200000'
+          GHIDRA_HEADLESS_MAXMEM: '12G'
+          REA_GHIDRA_STARTUP_TIMEOUT_MS: '900000'
+          REA_GHIDRA_CHECKPOINT_DIR: /tmp/rea-checkpoint
         run: |
           set -o pipefail
-          rea analyze "$MAIN_DLL" \
-            --provider ghidra --json > /tmp/analysis/evidencia.json 2>&1 || true
-          wc -c /tmp/analysis/evidencia.json 2>/dev/null || echo "No evidencia"
+          echo "=== Ghidra audioeffect: $AUDIO_DLL ==="
+          rea analyze "$AUDIO_DLL" --provider ghidra --json > /tmp/analysis/evidencia_audioeffect.json 2>&1 || true
+          python3 - <<'PY'
+          import json
+          p = '/tmp/analysis/evidencia_audioeffect.json'
+          try:
+              d = json.load(open(p))
+              print('audioeffect status:', d.get('error') or 'ok', 'code:', d.get('code', ''))
+              print('provider:', (d.get('details', {}).get('diagnostics', {}) or {}).get('provider_version', ''))
+          except Exception as e:
+              print('audioeffect evidence:', e)
+          PY
+
+      - name: "Analizar con Ghidra: videoeditor.dll (principal)"
+        if: ${{ env.MAIN_DLL != '' }}
+        continue-on-error: true
+        env:
+          GHIDRA_INSTALL_DIR: /home/runner/ghidra
+          GHIDRA_HEADLESS_MAXMEM: '12G'
+          REA_GHIDRA_STARTUP_TIMEOUT_MS: '6000000'
+          REA_GHIDRA_CHECKPOINT_DIR: /tmp/rea-checkpoint
+        run: |
+          set -o pipefail
+          echo "=== Ghidra videoeditor: $MAIN_DLL ==="
+          rea analyze "$MAIN_DLL" --provider ghidra --json > /tmp/analysis/evidencia.json 2>&1 || true
+          python3 - <<'PY'
+          import json
+          p = '/tmp/analysis/evidencia.json'
+          try:
+              d = json.load(open(p))
+              print('main status:', d.get('error') or 'ok', 'code:', d.get('code', ''))
+              print('provider:', (d.get('details', {}).get('diagnostics', {}) or {}).get('provider_version', ''))
+          except Exception as e:
+              print('main evidence:', e)
+          PY
+
+      - name: "Analizar con Ghidra: VECreator.dll (299 MB)"
+        if: ${{ env.VECREATOR != '' }}
+        continue-on-error: true
+        env:
+          GHIDRA_INSTALL_DIR: /home/runner/ghidra
+          GHIDRA_HEADLESS_MAXMEM: '12G'
+          REA_GHIDRA_STARTUP_TIMEOUT_MS: '9000000'
+          REA_GHIDRA_CHECKPOINT_DIR: /tmp/rea-checkpoint
+        run: |
+          set -o pipefail
+          echo "=== Ghidra VECreator: $VECREATOR ==="
+          rea analyze "$VECREATOR" --provider ghidra --json > /tmp/analysis/evidencia_vecreator.json 2>&1 || true
+          python3 - <<'PY'
+          import json
+          p = '/tmp/analysis/evidencia_vecreator.json'
+          try:
+              d = json.load(open(p))
+              print('vecreator status:', d.get('error') or 'ok', 'code:', d.get('code', ''))
+              print('provider:', (d.get('details', {}).get('diagnostics', {}) or {}).get('provider_version', ''))
+          except Exception as e:
+              print('vecreator evidence:', e)
+          PY
+
+      - name: Extraer strings filtrados de VECreator.dll y audioeffect.dll
+        run: |
+          IFS=',' read -ra SEARCHES <<< "${{ inputs.search_strings }}"
+          for pair in "VECreator:$VECREATOR" "audioeffect:$AUDIO_DLL"; do
+            NAME="${pair%%:*}"
+            DLLE="${pair#*:}"
+            if [ -n "$DLLE" ] && [ -f "$DLLE" ]; then
+              echo "=== Strings $NAME: $DLLE ==="
+              strings -n 4 "$DLLE" > "/tmp/analysis/${NAME}-all-strings.txt"
+              for s in "${SEARCHES[@]}"; do
+                s=$(echo "$s" | xargs)
+                SAFE_NAME=$(echo "$s" | tr ' /' '__')
+                grep -i "$s" "/tmp/analysis/${NAME}-all-strings.txt" > "/tmp/analysis/${NAME}_strings_${SAFE_NAME}.txt" 2>/dev/null || true
+                COUNT=$(grep -ic "$s" "/tmp/analysis/${NAME}-all-strings.txt" 2>/dev/null || echo "0")
+                echo "=== $NAME :: $s === $COUNT" >> /tmp/analysis/search-summary.txt
+              done
+              rm -f "/tmp/analysis/${NAME}-all-strings.txt"
+            else
+              echo "No se encontro DLL para strings de $NAME"
+            fi
+          done
 
       - name: Extraer exports y simbolos
         if: ${{ env.MAIN_DLL != '' }}
