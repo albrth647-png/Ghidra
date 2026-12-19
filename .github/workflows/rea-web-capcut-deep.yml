@@ -1,0 +1,266 @@
+# Workflow: deep reverse engineering de CapCut Web.
+# Analisis exhaustivo: ALL strings, shaders GLSL, feature flags, TTS, export pipeline,
+# effect chain, color grading, audio mixing, keyframes, templates, encryption.
+# Todo en runner. Solo resultados minimos (KB).
+name: REA-Web-CapCut-Deep
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Que analizar"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - wasm-deep
+          - js-deep
+          - compare
+
+jobs:
+  analizar-deep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Instalar herramientas
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wabt ripgrep jq python3 2>&1 | tail -3
+          echo "=== versiones ==="
+          wasm-decompile --version 2>&1 || true
+          wasm2wat --version 2>&1 || true
+          rg --version | head -1
+          python3 --version
+
+      # ------------------------------------------------------------------
+      # DESCARGA: WASM + JS
+      # ------------------------------------------------------------------
+      - name: Descargar WASM (ambas versiones)
+        if: inputs.target == 'all' || inputs.target == 'wasm-deep' || inputs.target == 'compare'
+        run: |
+          mkdir -p /tmp/capcut-web /tmp/results/wasm
+          echo "Descargando vesdk-lvapi.wasm (40 MB)..."
+          curl -fsSL -o /tmp/capcut-web/vesdk-lvapi.wasm \
+            "https://sf16-web-tos-buz.capcutcdn-us.com/obj/capcut-web-buz-tx/ies/lvweb/video_online/static/wasm/vesdk-lvapi.44cd84f4.wasm"
+          echo "Descargando vesdk-lvapi-opt.wasm (33 MB)..."
+          curl -fsSL -o /tmp/capcut-web/vesdk-lvapi-opt.wasm \
+            "https://sf16-web-tos-buz.capcutcdn-us.com/obj/capcut-web-buz-tx/ies/lvweb/video_online/static/wasm/vesdk-lvapi-opt.411c1eee.wasm"
+          ls -lh /tmp/capcut-web/
+          sha256sum /tmp/capcut-web/*.wasm
+
+      - name: Descargar JS bundles
+        if: inputs.target == 'all' || inputs.target == 'js-deep'
+        run: |
+          mkdir -p /tmp/capcut-js /tmp/results/js
+          curl -fsSL -o /tmp/capcut-js/editor.js \
+            "https://sf16-web-tos-buz.capcutcdn-us.com/obj/capcut-web-buz-tx/ies/lvweb/video_online/static/js/editor.87548950fd.js" || true
+          curl -fsSL -o /tmp/capcut-js/wasmPreloader.js \
+            "https://sf16-web-tos-buz.capcutcdn-us.com/obj/capcut-web-buz-tx/ies/lvweb/video_online/static/sidecode/wasmPreloader.e6cf4402d3.js" || true
+          ls -lh /tmp/capcut-js/
+
+      # ------------------------------------------------------------------
+      # WASM DEEP: ALL strings, categorizadas
+      # ------------------------------------------------------------------
+      - name: Extraer ALL strings del WASM (categorizadas)
+        if: inputs.target == 'all' || inputs.target == 'wasm-deep'
+        run: |
+          cd /tmp/results/wasm
+          echo "=== Total strings ==="
+          strings /tmp/capcut-web/vesdk-lvapi.wasm | wc -l
+          # Todas las strings (UTF-8 y UTF-16)
+          strings /tmp/capcut-web/vesdk-lvapi.wasm > all-strings.txt
+          wc -l all-strings.txt
+          # Categorizar por patrones de interes (sin limite)
+          for pat in "render" "shader" "material" "texture" "blend" "command" "buffer" "brush" "dirty" "cache" "undo" "redo" "Amaz" "glsl" "uniform" "vertex" "fragment" "framebuffer" "pass" "mesh" "model" "texture2d" "sampler" "yuv" "ytexture" "shimmer" "glitter" "bloom" "intensity" "leftIntensity" "rightIntensity" "bloomParams" "textMaterial" "textShape" "textAnimate" "bloomEffect" "property" "block" "commit" "blit" "clear" "draw" "setGlobal" "setRender" "renderTexture" "materialProperty" "commandBuffer" "renderCmd"; do
+            grep -i "$pat" all-strings.txt | sort -u > "str-${pat}.txt" 2>/dev/null || true
+          done
+          echo "=== Conteos ==="
+          for f in str-*.txt; do echo "$f: $(wc -l < $f)"; done
+          # TTS / voice / audio
+          grep -iE 'tts|voice|speech|audio|sound|music|volume|mute|pitch|rate|sample|wav|mp3|aac|ogg|opus|decode|encode|resample|mix|mixer|channel|frequency|loudness|normalize|fade|duck' all-strings.txt | sort -u > str-audio-tts.txt
+          echo "audio-tts: $(wc -l < str-audio-tts.txt)"
+          # Export / pipeline
+          grep -iE 'export|encode|mux|mp4|mov|avi|mkv|container|pipeline|render.*export|export.*render|transcode|remux|finalize|finish|complete|output.*file|file.*output|save.*video|video.*save' all-strings.txt | sort -u > str-export.txt
+          echo "export: $(wc -l < str-export.txt)"
+          # Effect chain
+          grep -iE 'effect|filter|transition|animation|keyframe|timeline|track|clip|segment|layer|overlay|sticker|text.*effect|effect.*text|color.*grade|grading|lut|color.*correct|brightness|contrast|saturation|hue|temperature|tint|vignette|blur|sharpen|noise|grain|glitch|chromatic|aberration' all-strings.txt | sort -u > str-effects.txt
+          echo "effects: $(wc -l < str-effects.txt)"
+          # Template / serialization
+          grep -iE 'template|serialized|serializ|deserialize|json|protobuf|proto|draft|project|scene|composition|timeline|keyframe|animation|interpolat' all-strings.txt | sort -u > str-template.txt
+          echo "template: $(wc -l < str-template.txt)"
+          # Encryption / security
+          grep -iE 'encrypt|decrypt|cipher|aes|rsa|md5|sha|hash|signature|token|auth|license|key' all-strings.txt | sort -u > str-crypto.txt
+          echo "crypto: $(wc -l < str-crypto.txt)"
+          # Feature flags
+          grep -iE 'enable_|disable_|feature_|flag_|abtest|experiment' all-strings.txt | sort -u > str-flags.txt
+          echo "flags: $(wc -l < str-flags.txt)"
+          # WebGL / GPU
+          grep -iE 'webgl|opengl|gl_|gpu|shader|program|compile|link|uniform|attribute|varying|texture|framebuffer|renderbuffer|vertex.*array|vao|fbo|rbo|context|canvas' all-strings.txt | sort -u > str-webgl.txt
+          echo "webgl: $(wc -l < str-webgl.txt)"
+          # Memory / performance
+          grep -iE 'memory|alloc|free|cache|pool|buffer|heap|stack|gc|collect|optimize|perf|fps|frame.*time|vsync|throttle' all-strings.txt | sort -u > str-perf.txt
+          echo "perf: $(wc -l < str-perf.txt)"
+          # Error / debug
+          grep -iE 'error|warn|debug|assert|fail|crash|exception|throw|invalid|unsupported|not.*support' all-strings.txt | sort -u > str-errors.txt
+          echo "errors: $(wc -l < str-errors.txt)"
+          # All unique strings count
+          echo "=== Total unique strings ==="
+          sort -u all-strings.txt | wc -l
+
+      - name: Extraer shaders GLSL completos del WASM
+        if: inputs.target == 'all' || inputs.target == 'wasm-deep'
+        run: |
+          cd /tmp/results/wasm
+          echo "=== Buscando GLSL shaders ==="
+          # Buscar strings que contengan codigo GLSL
+          grep -iE 'void main|gl_Position|gl_FragColor|precision|uniform |varying |attribute |sampler2D|texture2D|vec2 |vec3 |vec4 |mat4 |mat3 |mat2 ' all-strings.txt | sort -u > glsl-shaders.txt
+          wc -l glsl-shaders.txt
+          echo "=== Primeros 100 ==="
+          head -100 glsl-shaders.txt
+          # Buscar strings con #version o #define
+          grep -iE '#version|#define|#ifdef|#ifndef|#endif|#pragma' all-strings.txt | sort -u > glsl-preprocessor.txt
+          wc -l glsl-preprocessor.txt
+          # Buscar strings con precision
+          grep -iE 'precision (highp|mediump|lowp)' all-strings.txt | sort -u > glsl-precision.txt
+          wc -l glsl-precision.txt
+
+      - name: Decompilar WASM (completo, filtrado)
+        if: inputs.target == 'all' || inputs.target == 'wasm-deep'
+        run: |
+          cd /tmp/results/wasm
+          echo "=== wasm-decompile ==="
+          wasm-decompile /tmp/capcut-web/vesdk-lvapi.wasm --enable-threads --enable-all -o /tmp/results/wasm/vesdk-lvapi-decompiled.c 2>&1 | tail -10 || true
+          if [ -f /tmp/results/wasm/vesdk-lvapi-decompiled.c ]; then
+            echo "Decompiled size:"
+            wc -l /tmp/results/wasm/vesdk-lvapi-decompiled.c
+            wc -c /tmp/results/wasm/vesdk-lvapi-decompiled.c
+            # Extraer funciones con nombres de interes (sin limite)
+            grep -n -i -E 'render|shader|material|pass|texture|command|blend|uniform|framebuffer|Amaz|audio|voice|tts|export|effect|filter|template|encrypt|keyframe|timeline|animation|color|grade' \
+              /tmp/results/wasm/vesdk-lvapi-decompiled.c > decompiled-key-refs.txt
+            wc -l decompiled-key-refs.txt
+            # Borrar archivo grande
+            rm -f /tmp/results/wasm/vesdk-lvapi-decompiled.c
+          fi
+
+      - name: wasm2wat (firmas de funciones)
+        if: inputs.target == 'all' || inputs.target == 'wasm-deep'
+        run: |
+          cd /tmp/results/wasm
+          wasm2wat /tmp/capcut-web/vesdk-lvapi.wasm --enable-threads --enable-all 2>/dev/null | grep -iE 'func |export |import ' | head -5000 > wat-functions.txt || true
+          wc -l wat-functions.txt
+          echo "=== imports ==="
+          wasm2wat /tmp/capcut-web/vesdk-lvapi.wasm --enable-threads --enable-all 2>/dev/null | grep -i 'import ' | sort -u | head -100 > wat-imports.txt || true
+          wc -l wat-imports.txt
+          echo "=== exports ==="
+          wasm2wat /tmp/capcut-web/vesdk-lvapi.wasm --enable-threads --enable-all 2>/dev/null | grep -i 'export ' | sort -u | head -100 > wat-exports.txt || true
+          wc -l wat-exports.txt
+
+      - name: Comparar WASM completo vs opt (strings diff)
+        if: inputs.target == 'all' || inputs.target == 'compare'
+        run: |
+          cd /tmp/results/wasm
+          strings /tmp/capcut-web/vesdk-lvapi-opt.wasm | sort -u > opt-strings.txt
+          strings /tmp/capcut-web/vesdk-lvapi.wasm | sort -u > full-strings.txt
+          echo "=== Full strings: $(wc -l < full-strings.txt) ==="
+          echo "=== Opt strings: $(wc -l < opt-strings.txt) ==="
+          # Strings solo en full (no en opt)
+          comm -23 full-strings.txt opt-strings.txt > full-only-strings.txt
+          echo "=== Solo en full: $(wc -l < full-only-strings.txt) ==="
+          head -100 full-only-strings.txt > full-only-head.txt
+          # Strings solo en opt (no en full)
+          comm -13 full-strings.txt opt-strings.txt > opt-only-strings.txt
+          echo "=== Solo en opt: $(wc -l < opt-only-strings.txt) ==="
+          head -100 opt-only-strings.txt > opt-only-head.txt
+
+      # ------------------------------------------------------------------
+      # JS DEEP: analisis exhaustivo
+      # ------------------------------------------------------------------
+      - name: Analizar JS bundles (exhaustivo)
+        if: inputs.target == 'all' || inputs.target == 'js-deep'
+        run: |
+          cd /tmp/capcut-js
+          echo "=== URLs ==="
+          rg -o 'https?://[^"'"'"' ]+' . 2>/dev/null | sort -u > /tmp/results/js/urls.txt
+          wc -l /tmp/results/js/urls.txt
+          echo "=== Funciones/clases ==="
+          rg -o '(function|class|const|let|var)\s+[A-Za-z_][A-Za-z0-9_]*' . 2>/dev/null | sort -u | head -5000 > /tmp/results/js/functions-classes.txt
+          wc -l /tmp/results/js/functions-classes.txt
+          echo "=== API endpoints ==="
+          rg -io '(api|endpoint|fetch|axios|request|post|get|put|delete)[^"'"'"' ]*' . 2>/dev/null | sort -u | head -2000 > /tmp/results/js/api-refs.txt
+          wc -l /tmp/results/js/api-refs.txt
+          echo "=== Templates/effects/filters/transitions ==="
+          rg -io '(template|effect|filter|transition|animation|keyframe|timeline|track|clip|segment|layer|overlay|sticker|text.*effect|lut|grade|color.*correct)[^"'"'"' ]*' . 2>/dev/null | sort -u | head -2000 > /tmp/results/js/template-effect-refs.txt
+          wc -l /tmp/results/js/template-effect-refs.txt
+          echo "=== TTS/voice/audio ==="
+          rg -io '(tts|voice|speech|audio|sound|music|volume|mute|pitch|rate|sample|wav|mp3|aac|ogg|opus|decode|encode|resample|mix|mixer|channel|frequency)[^"'"'"' ]*' . 2>/dev/null | sort -u | head -2000 > /tmp/results/js/tts-audio-refs.txt
+          wc -l /tmp/results/js/tts-audio-refs.txt
+          echo "=== Export/pipeline ==="
+          rg -io '(export|encode|mux|mp4|mov|avi|mkv|container|pipeline|transcode|remux|finalize|finish|complete|output|save)[^"'"'"' ]*' . 2>/dev/null | sort -u | head -2000 > /tmp/results/js/export-pipeline-refs.txt
+          wc -l /tmp/results/js/export-pipeline-refs.txt
+          echo "=== Crypto/encryption ==="
+          rg -io '(encrypt|decrypt|cipher|aes|rsa|md5|sha|hash|signature|token|auth|license|key)[^"'"'"' ]*' . 2>/dev/null | sort -u | head -2000 > /tmp/results/js/crypto-refs.txt
+          wc -l /tmp/results/js/crypto-refs.txt
+          echo "=== Feature flags ==="
+          rg -io '(feature|flag|abtest|experiment|hidden|premium|pro|vip|unlock|enable_|disable_)[^"'"'"' ]*' . 2>/dev/null | sort -u | head -2000 > /tmp/results/js/feature-flags.txt
+          wc -l /tmp/results/js/feature-flags.txt
+          echo "=== WebGL/render ==="
+          rg -io '(webgl|opengl|gl_|gpu|shader|program|compile|link|uniform|attribute|varying|texture|framebuffer|renderbuffer|canvas|render|draw|blit|material|pass|mesh)[^"'"'"' ]*' . 2>/dev/null | sort -u | head -2000 > /tmp/results/js/webgl-render-refs.txt
+          wc -l /tmp/results/js/webgl-render-refs.txt
+
+      - name: Extraer strings unicos de JS (top)
+        if: inputs.target == 'all' || inputs.target == 'js-deep'
+        run: |
+          cd /tmp/capcut-js
+          # Extraer todas las strings entre comillas (min 4 chars)
+          grep -oE '"[^"]{4,}"' . 2>/dev/null | sort -u | head -10000 > /tmp/results/js/all-strings.txt || true
+          wc -l /tmp/results/js/all-strings.txt
+          # Extraer strings con palabras clave de interes
+          grep -iE 'tts|voice|audio|export|effect|template|encrypt|render|shader|material|texture|blend|command|buffer|brush|dirty|cache|undo|redo|Amaz|lvve|serialized|draft|project|scene|composition|keyframe|timeline|animation|transition|filter|lut|grade|color' /tmp/results/js/all-strings.txt | sort -u > /tmp/results/js/interesting-strings.txt
+          wc -l /tmp/results/js/interesting-strings.txt
+
+      # ------------------------------------------------------------------
+      # SUBIR RESULTADOS MINIMOS
+      # ------------------------------------------------------------------
+      - name: Limpiar archivos grandes
+        if: always()
+        run: |
+          cd /tmp/results
+          # Borrar archivos grandes
+          find . -name "*.c" -size +1M -delete 2>/dev/null || true
+          find . -name "all-strings.txt" -size +5M -delete 2>/dev/null || true
+          find . -name "vesdk-lvapi-decompiled.c" -delete 2>/dev/null || true
+          find . -name "exports-full.txt" -delete 2>/dev/null || true
+          # Truncar archivos muy grandes a 5000 lineas
+          for f in $(find . -type f -size +2M); do
+            head -5000 "$f" > "${f}.tmp" && mv "${f}.tmp" "$f" 2>/dev/null || true
+          done
+          echo "=== Archivos finales ==="
+          find /tmp/results -type f -exec ls -lh {} \; | sort -k5 -rh | head -40
+          echo "=== Total ==="
+          du -sh /tmp/results
+
+      - name: Subir evidencia minima
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capcut-web-deep-evidence
+          path: /tmp/results/
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Resumen
+        if: always()
+        run: |
+          echo "=== Resultados ==="
+          find /tmp/results -type f -exec ls -lh {} \; 2>/dev/null
+          echo "=== Total ==="
+          du -sh /tmp/results 2>/dev/null || true
