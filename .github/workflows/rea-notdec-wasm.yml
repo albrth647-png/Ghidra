@@ -1,6 +1,6 @@
-# Re-decompila el WASM de CapCut con NotDec/WaDec para recuperar nombres de funciones.
+# Re-decompila el WASM de CapCut con NotDec para recuperar nombres de funciones.
 # wasm-decompile (wabt) produce f0, f1, f2... (sin nombres).
-# NotDec/WaDec recuperan nombres originales y estructuras de datos.
+# NotDec recupera nombres originales y estructuras de datos.
 name: REA-NotDec-WASM
 
 on:
@@ -17,7 +17,6 @@ on:
         type: choice
         options:
           - notdec
-          - wadec
           - both
 
 jobs:
@@ -60,28 +59,17 @@ jobs:
             ls -la /tmp/notdec/build/ 2>/dev/null || echo "Build may have failed"
           fi
 
-      - name: Instalar WaDec
-        if: ${{ inputs.tool == 'wadec' || inputs.tool == 'both' }}
-        run: |
-          cd /tmp
-          git clone --depth 1 https://github.com/vul337/WaDec.git wadec 2>/dev/null || echo "Clone failed"
-          if [ -d /tmp/wadec ]; then
-            cd /tmp/wadec
-            ls -la
-            # WaDec es un plugin de IDA Pro, no standalone
-            echo "WaDec requiere IDA Pro. Se documenta la estructura para uso manual."
-          fi
-
       - name: Decompilar con NotDec
         if: ${{ inputs.tool == 'notdec' || inputs.tool == 'both' }}
         run: |
+          mkdir -p /tmp/analysis
           if [ -f /tmp/notdec/build/notdec ]; then
             /tmp/notdec/build/notdec /tmp/wasm/capcut.wasm -o /tmp/decompiled.c 2>&1 | tail -20
             echo "Decompilacion completada"
             wc -l /tmp/decompiled.c 2>/dev/null
             head -50 /tmp/decompiled.c 2>/dev/null
           else
-            echo "NotDec no se compilo correctamente. Se documenta para uso manual."
+            echo "NotDec no se compilo correctamente."
             echo "Repo: https://github.com/vul337/NotDec"
             echo "Requiere: CMake, Clang, LLVM"
           fi
@@ -90,41 +78,22 @@ jobs:
         run: |
           mkdir -p /tmp/analysis
           if [ -f /tmp/decompiled.c ]; then
-            # Extraer nombres de funciones
-            grep -oE '[a-zA-Z_][a-zA-Z0-9_]*\s*\(' /tmp/decompiled.c | sort -u > /tmp/analysis/functions.txt
+            grep -oE '[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*\(' /tmp/decompiled.c | sort -u > /tmp/analysis/functions.txt
             echo "Funciones encontradas: $(wc -l < /tmp/analysis/functions.txt)"
-            # Buscar nombres relacionados con Amaz
             grep -i 'amaz\|render\|shader\|material\|brush' /tmp/analysis/functions.txt > /tmp/analysis/amaz-functions.txt || true
             echo "Funciones Amaz: $(wc -l < /tmp/analysis/amaz-functions.txt)"
-            # Buscar strings en el codigo decompilado
             grep -oE '"[^"]{6,}"' /tmp/decompiled.c | sort -u > /tmp/analysis/strings.txt
             echo "Strings: $(wc -l < /tmp/analysis/strings.txt)"
           else
             echo "No hay codigo decompilado. Se documenta el proceso manual."
-            cat > /tmp/analysis/README.md << 'EOF'
-# NotDec/WaDec — Decompilacion WASM avanzada
-
-## NotDec
-- Repo: https://github.com/vul337/NotDec
-- Requiere: CMake, Clang, LLVM
-- Uso: `notdec input.wasm -o output.c`
-- Recupera nombres de funciones y estructuras
-
-## WaDec
-- Repo: https://github.com/vul337/WaDec
-- Requiere: IDA Pro (plugin)
-- No es standalone
-
-## Proceso manual
-1. Clonar NotDec
-2. Compilar con CMake + Clang
-3. Ejecutar sobre el WASM de CapCut
-4. Analizar el C decompilado con grep/ripgrep
-
-## Diferencia con wasm-decompile (wabt)
-- wabt: produce f0, f1, f2... (sin nombres)
-- NotDec: recupera nombres originales, estructuras, tipos
-EOF
+            echo "NotDec/WaDec - Decompilacion WASM avanzada" > /tmp/analysis/README.md
+            echo "" >> /tmp/analysis/README.md
+            echo "NotDec: https://github.com/vul337/NotDec (requiere CMake, Clang, LLVM)" >> /tmp/analysis/README.md
+            echo "WaDec: https://github.com/vul337/WaDec (requiere IDA Pro, plugin)" >> /tmp/analysis/README.md
+            echo "" >> /tmp/analysis/README.md
+            echo "Diferencia con wasm-decompile (wabt):" >> /tmp/analysis/README.md
+            echo "- wabt: produce f0, f1, f2... sin nombres" >> /tmp/analysis/README.md
+            echo "- NotDec: recupera nombres originales, estructuras, tipos" >> /tmp/analysis/README.md
           fi
 
       - name: Empaquetar resultados
