@@ -1,0 +1,238 @@
+# Analisis profundo de CapCut PC (desktop completo).
+# Descarga el instalador completo de CapCut desde CDN oficial de ByteDance
+# y extrae los DLLs para analisis Ghidra/REA.
+# Mas profundo que WASM: contiene %SerializedFormat%, EncryptUtils, render graph,
+# compilacion de shaders, pipeline de exportacion MP4, modelos ML, etc.
+# Todo corre en GitHub Actions. Solo se suben resultados (KB/MB).
+name: REA-CapCut-PC-VECreator
+
+on:
+  workflow_dispatch:
+    inputs:
+      installer_url:
+        description: "URL del instalador de CapCut PC (dejar vacio para usar la ultima conocida)"
+        required: false
+        type: string
+        default: ""
+      search_strings:
+        description: "Strings a buscar (separados por coma)"
+        required: false
+        default: "%SerializedFormat%,EncryptUtils,Amaz,render graph,shader,MaterialPropertyBlock,CommandBuffer,Jukedeck,TTSSNR,beauty,slam"
+
+jobs:
+  analizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - name: Instalar herramientas de extraccion
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            p7zip-full \
+            innoextract \
+            nsis \
+            unzip \
+            binutils \
+            procps \
+            wget \
+            curl
+
+      - name: Cachear Ghidra
+        uses: actions/cache@v4
+        with:
+          path: ~/ghidra
+          key: ghidra-12.2-2c2cd776
+
+      - name: Instalar Ghidra 12.2
+        run: |
+          if [ ! -d "$HOME/ghidra" ]; then
+            curl -fsSL -o "$RUNNER_TEMP/ghidra.zip" \
+              "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip"
+            echo "2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67  $RUNNER_TEMP/ghidra.zip" \
+              | sha256sum -c -
+            unzip -q "$RUNNER_TEMP/ghidra.zip" -d "$HOME"
+            mv "$HOME"/ghidra_12.2_PUBLIC "$HOME/ghidra"
+            rm -f "$RUNNER_TEMP/ghidra.zip"
+          fi
+
+      - name: Instalar REA
+        run: npm install -g rea-agents --no-audit --no-fund
+
+      - name: Descargar instalador de CapCut PC
+        run: |
+          mkdir -p /tmp/capcut
+          URL="${{ inputs.installer_url }}"
+          if [ -z "$URL" ]; then
+            # URL conocida del instalador completo (capcutstatic CDN)
+            URL="https://sf16-web-tos-buz.capcutstatic.com/obj/capcut-web-buz-sg/packages/CapCut_10_0_0_4298_capcutpc_0_creatortool.exe"
+          fi
+          echo "Descargando desde: $URL"
+          curl -L -o /tmp/capcut/installer.exe "$URL" --progress-bar
+          ls -lh /tmp/capcut/installer.exe
+          file /tmp/capcut/installer.exe
+
+      - name: Intentar extraccion con 7z
+        id: extract_7z
+        run: |
+          cd /tmp/capcut
+          mkdir -p extracted_7z
+          7z x installer.exe -oextracted_7z -y 2>&1 | tail -20 || true
+          echo "Archivos extraidos: $(find extracted_7z -type f | wc -l)"
+          # Buscar DLLs
+          find extracted_7z -name "*.dll" 2>/dev/null | head -20 > /tmp/capcut/dlls_7z.txt
+          cat /tmp/capcut/dlls_7z.txt
+
+      - name: Intentar extraccion con innoextract (si 7z no funciono)
+        if: ${{ steps.extract_7z.outputs.dll_count == '0' || !contains(steps.extract_7z.outputs.*, '.dll') }}
+        run: |
+          cd /tmp/capcut
+          mkdir -p extracted_inno
+          innoextract installer.exe -d extracted_inno 2>&1 | tail -20 || true
+          echo "Archivos extraidos: $(find extracted_inno -type f | wc -l)"
+          find extracted_inno -name "*.dll" 2>/dev/null | head -20 > /tmp/capcut/dlls_inno.txt
+          cat /tmp/capcut/dlls_inno.txt
+
+      - name: Buscar DLLs en cualquier extraccion
+        run: |
+          cd /tmp/capcut
+          # Buscar DLLs en todas las carpetas de extraccion
+          find /tmp/capcut -name "*.dll" 2>/dev/null > /tmp/capcut/all_dlls.txt
+          echo "Total DLLs encontrados: $(wc -l < /tmp/capcut/all_dlls.txt)"
+          cat /tmp/capcut/all_dlls.txt
+          # Buscar videoeditor.dll especificamente
+          find /tmp/capcut -iname "*videoeditor*" 2>/dev/null
+          find /tmp/capcut -iname "*amaz*" 2>/dev/null
+          find /tmp/capcut -iname "*vesdk*" 2>/dev/null
+          find /tmp/capcut -iname "*effect*" 2>/dev/null
+
+      - name: Identificar DLLs principales
+        run: |
+          cd /tmp/capcut
+          # Listar los DLLs clave
+          echo "=== DLLs clave ==="
+          for name in videoeditor VECreator cccreator audioeffect deepagents; do
+            FOUND=$(find /tmp/capcut -iname "*${name}*.dll" 2>/dev/null | head -1)
+            if [ -n "$FOUND" ]; then
+              echo "$name: $FOUND ($(du -h "$FOUND" | cut -f1))"
+            fi
+          done
+          # Priorizar videoeditor.dll (76MB, motor principal)
+          MAIN_DLL=$(find /tmp/capcut -iname "videoeditor.dll" 2>/dev/null | head -1)
+          if [ -z "$MAIN_DLL" ]; then
+            MAIN_DLL=$(find /tmp/capcut -iname "VECreator.dll" 2>/dev/null | head -1)
+          fi
+          if [ -z "$MAIN_DLL" ]; then
+            MAIN_DLL=$(find /tmp/capcut -name "*.dll" -printf "%s %p\n" 2>/dev/null | sort -rn | sed -n '1p' | cut -d' ' -f2-)
+          fi
+          echo "MAIN_DLL=$MAIN_DLL" >> $GITHUB_ENV
+          ls -lh "$MAIN_DLL" 2>/dev/null || echo "No se encontro DLL principal"
+          # Tambien guardar VECreator y audioeffect para analisis
+          VECREATOR=$(find /tmp/capcut -iname "VECreator.dll" 2>/dev/null | head -1)
+          echo "VECREATOR=$VECREATOR" >> $GITHUB_ENV
+          AUDIO_DLL=$(find /tmp/capcut -iname "audioeffect.dll" 2>/dev/null | head -1)
+          echo "AUDIO_DLL=$AUDIO_DLL" >> $GITHUB_ENV
+          echo "AUDIO_DLL=$AUDIO_DLL"
+
+      - name: Seleccionar DLL objetivo segun target
+        run: |
+          TARGET="$VECREATOR"
+          if [ -z "$TARGET" ] || [ ! -f "$TARGET" ]; then
+            # fallback: mayor DLL
+            TARGET=$(find /tmp/capcut -name "*.dll" -printf "%s %p\n" 2>/dev/null | sort -rn | sed -n '1p' | cut -d' ' -f2-)
+          fi
+          echo "TARGET=$TARGET" >> $GITHUB_ENV
+          echo "DLL objetivo: $TARGET"
+          ls -lh "$TARGET"
+
+      - name: Extraer strings del DLL principal
+        run: |
+          mkdir -p /tmp/analysis
+          if [ -n "$TARGET" ] && [ -f "$TARGET" ]; then
+            cd /tmp/capcut
+            strings -n 4 "$TARGET" > /tmp/analysis/all-strings.txt
+            echo "Total strings: $(wc -l < /tmp/analysis/all-strings.txt)"
+            # Buscar strings de interes
+            IFS=',' read -ra SEARCHES <<< "${{ inputs.search_strings }}"
+            for s in "${SEARCHES[@]}"; do
+              s=$(echo "$s" | xargs)
+              SAFE_NAME=$(echo "$s" | tr ' /' '__')
+              grep -i "$s" /tmp/analysis/all-strings.txt > /tmp/analysis/strings_${SAFE_NAME}.txt 2>/dev/null || true
+              COUNT=$(grep -ic "$s" /tmp/analysis/all-strings.txt 2>/dev/null || echo "0")
+              echo "=== $s === $COUNT" >> /tmp/analysis/search-summary.txt
+            done
+          else
+            echo "No se encontro DLL para analizar"
+            echo "No DLL found" > /tmp/analysis/error.txt
+          fi
+
+      - name: "Analizar con Ghidra: VECreator.dll (299 MB)"
+        if: ${{ env.TARGET != '' }}
+        continue-on-error: true
+        env:
+          GHIDRA_INSTALL_DIR: /home/runner/ghidra
+          GHIDRA_HEADLESS_MAXMEM: '12G'
+          REA_GHIDRA_STARTUP_TIMEOUT_MS: '9000000'
+          REA_GHIDRA_CHECKPOINT_DIR: /tmp/rea-checkpoint
+        run: |
+          set -o pipefail
+          echo "=== Ghidra VECreator: $VECREATOR ==="
+          rea analyze "$VECREATOR" --provider ghidra --json > /tmp/analysis/evidencia_vecreator.json 2>&1 || true
+          python3 - <<'PY'
+          import json
+          p = '/tmp/analysis/evidencia_vecreator.json'
+          try:
+              d = json.load(open(p))
+              print('vecreator status:', d.get('error') or 'ok', 'code:', d.get('code', ''))
+              print('provider:', (d.get('details', {}).get('diagnostics', {}) or {}).get('provider_version', ''))
+          except Exception as e:
+              print('vecreator evidence:', e)
+          PY
+
+      - name: Listar todos los DLLs y sus tamaños
+        run: |
+          find /tmp/capcut -name "*.dll" -printf "%s %p\n" 2>/dev/null | sort -rn > /tmp/analysis/dll_inventory.txt
+          echo "Total DLLs: $(wc -l < /tmp/analysis/dll_inventory.txt)"
+
+      - name: Comparar strings con WASM (si existe)
+        run: |
+          # Si hay strings del WASM en el repo, comparar
+          if [ -f "/tmp/wasm-strings.txt" ]; then
+            echo "Comparando con WASM..."
+            comm -23 <(sort /tmp/analysis/all-strings.txt) <(sort /tmp/wasm-strings.txt) > /tmp/analysis/pc-only-strings.txt 2>/dev/null || true
+            echo "Strings solo en PC: $(wc -l < /tmp/analysis/pc-only-strings.txt)"
+          else
+            echo "No hay strings WASM para comparar (se hara en otro workflow)"
+          fi
+
+      - name: Empaquetar resultados
+        run: |
+          cd /tmp/analysis
+          # Limitar tamaño de archivos
+          find . -type f -size +10M -delete
+          # Comprimir strings
+          gzip -9 all-strings.txt 2>/dev/null || true
+          gzip -9 pc-only-strings.txt 2>/dev/null || true
+          ls -la
+
+      - name: Subir artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capcut-pc-full-analysis-vecreator
+          path: /tmp/analysis/
+          retention-days: 7
+          if-no-files-found: warn
