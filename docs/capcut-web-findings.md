@@ -280,7 +280,74 @@ Del WASM se extrajeron 69 feature flags con sus descripciones. Ejemplos clave:
 
 ---
 
-## 11. Proximos pasos
+## 11. Valor para el proyecto SaaS (motor ReelVidra — Canvas 2D)
+
+El proyecto SaaS usa ReelVidra (Canvas 2D + Chromium headless + Edge TTS), NO CapCut. Los hallazgos del motor Amaz (WebGL) no se aplican directamente. Pero los **nombres de propiedades, blend modes y patrones de render** sirven como spec de API y roadmap de efectos.
+
+### 11.1 Blend modes (20+) — VALOR ALTO
+
+CapCut tiene 20+ blend modes en GLSL. Canvas 2D soporta muchos nativamente via `globalCompositeOperation`: multiply, screen, overlay, darken, lighten, color-dodge, color-burn, hard-light, soft-light, difference, exclusion, hue, saturation, color, luminosity. Solo faltan: linear-burn, linear-dodge, linear-light, pin-light (implementar con getImageData/putImageData).
+
+**Accion:** usar blend modes en componentes ReelVidra (ProductHero, PhotoKenBurns) para superponer capas: foto + fondo, texto + imagen, efectos de color.
+
+### 11.2 Materiales (bloom, text effects) — VALOR ALTO
+
+CapCut define: bloomParams, textMaterial, textShapeMaterial, textAnimateMaterial, bloomEffectMaterial, intensity, leftIntensity, rightIntensity.
+
+**Accion:** agregar componente `BloomOverlay` y mejorar `Captions` con text materials. Los nombres de props sirven como spec de API.
+
+### 11.3 Brush2D dirty flags / cache — VALOR MEDIO-ALTO
+
+CapCut usa dirty flags (Cache/Unchanged), undoTex/redoTex, targetCache/outputTex.
+
+**Accion:** implementar cache de capas en `stage.js`: marcar capas dirty/clean, solo redibujar las dirty. Reduce tiempo de render en GitHub Actions.
+
+### 11.4 GLSL uniforms/textures — VALOR MEDIO
+
+Uniforms: intensity, leftIntensity, rightIntensity, bloomParams, mposition, leftTwoColorBlendMode, rightTwoColorBlendMode, u_centers[], u_textureRotate. Texturas: _MainTex, inputImageTexture1/2/3, blendWeightTexture, combineTexture, uvTexture, yTexture, shimmerTexture, glitterTexture.
+
+**Accion:** usar como spec de parametros para efectos en Canvas 2D.
+
+### 11.5 Feature flags (69 flags) — VALOR MEDIO
+
+Conceptos trasladables a Canvas 2D: texture async load (precargar imagenes), render reduce blit (evitar redibujos), hybrid render pipeline (Canvas 2D base + WebGL overlay para bloom/blur). ReelVidra ya hace algo similar con studio-podium (3D pre-renderizado + capas 2D).
+
+### 11.6 ABTest system — VALOR MEDIO
+
+CapCut tiene ABTestConfig, ABTestEnable, ABTestVar. El SaaS podria A/B testear estilos de plantilla, colores de CTA, duracion de hook para optimizar conversion. Infraestructura parcialmente existente en el Worker.
+
+### 11.7 CommandBuffer pipeline — VALOR MEDIO
+
+CapCut usa drawMesh, setRenderTexture, clearRenderTexture, blit, setGlobalTexture, commitCommandBuffer. ReelVidra usa GSAP timelines + draw calls directos. El patron de command buffer separa definicion de ejecucion. No urgente, pero util si crece la complejidad.
+
+### 11.8 Dreamina AI — VALOR BAJO (v1)
+
+AD-026: no AI image generation en v1. Pero confirma tendencia. Para v2: considerar Workers AI FLUX para fondos generados.
+
+### 11.9 API endpoints — VALOR BAJO
+
+Multi-region, WebSocket para real-time, upload dedicado. Util como referencia para Worker API si escala.
+
+### Resumen
+
+| Descubrimiento | Valor | Accion |
+|----------------|-------|--------|
+| Blend modes (20+) | Alto | Usar globalCompositeOperation en componentes; implementar 4 faltantes |
+| Materiales (bloom, text) | Alto | Agregar BloomOverlay; mejorar Captions |
+| Brush2D dirty flags/cache | Medio-Alto | Cache de capas en stage.js |
+| GLSL uniforms/textures | Medio | Spec de props para efectos |
+| Feature flags render | Medio | Checklist de optimizaciones Canvas 2D |
+| ABTest system | Medio | v2: A/B testing de plantillas/CTAs |
+| CommandBuffer | Medio | Refactor futuro |
+| Hybrid render (2D+WebGL) | Medio | Considerar WebGL overlay para bloom/blur |
+| Dreamina AI | Bajo (v1) | v2: considerar AI generation |
+| API endpoints | Bajo | Referencia de arquitectura a escala |
+
+**Conclusion:** El hallazgo mas valioso es la lista de blend modes y materiales (roadmap de efectos para Canvas 2D). El segundo es el patron de dirty flags/cache (acelerar render en GitHub Actions).
+
+---
+
+## 12. Proximos pasos
 
 1. **PC DLL**: subir `videoeditor.dll` (63 MB) al repo Ghidra para analisis Ghidra. Buscar `%SerializedFormat%@`, render graph, shader compilation, EncryptUtils.
 2. **Meishe SDK**: descargar y analizar formato `.template`.
