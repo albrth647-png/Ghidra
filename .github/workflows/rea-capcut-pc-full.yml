@@ -110,40 +110,45 @@ jobs:
         run: |
           cd /tmp/capcut
           # Buscar DLLs en todas las carpetas de extraccion
-          find . -name "*.dll" 2>/dev/null > /tmp/capcut/all_dlls.txt
+          find /tmp/capcut -name "*.dll" 2>/dev/null > /tmp/capcut/all_dlls.txt
           echo "Total DLLs encontrados: $(wc -l < /tmp/capcut/all_dlls.txt)"
           cat /tmp/capcut/all_dlls.txt
           # Buscar videoeditor.dll especificamente
-          find . -iname "*videoeditor*" 2>/dev/null
-          find . -iname "*amaz*" 2>/dev/null
-          find . -iname "*vesdk*" 2>/dev/null
-          find . -iname "*effect*" 2>/dev/null
+          find /tmp/capcut -iname "*videoeditor*" 2>/dev/null
+          find /tmp/capcut -iname "*amaz*" 2>/dev/null
+          find /tmp/capcut -iname "*vesdk*" 2>/dev/null
+          find /tmp/capcut -iname "*effect*" 2>/dev/null
 
-      - name: Identificar DLL principal
+      - name: Identificar DLLs principales
         run: |
           cd /tmp/capcut
-          # Priorizar: videoeditor.dll > amaz.dll > vesdk.dll > el mas grande
-          MAIN_DLL=""
-          for name in videoeditor amaz vesdk effect render; do
-            FOUND=$(find . -iname "*${name}*.dll" 2>/dev/null | head -1)
+          # Listar los DLLs clave
+          echo "=== DLLs clave ==="
+          for name in videoeditor VECreator cccreator audioeffect deepagents; do
+            FOUND=$(find /tmp/capcut -iname "*${name}*.dll" 2>/dev/null | head -1)
             if [ -n "$FOUND" ]; then
-              MAIN_DLL="$FOUND"
-              echo "Encontrado DLL principal: $MAIN_DLL"
-              break
+              echo "$name: $FOUND ($(du -h "$FOUND" | cut -f1))"
             fi
           done
+          # Priorizar videoeditor.dll (76MB, motor principal)
+          MAIN_DLL=$(find /tmp/capcut -iname "videoeditor.dll" 2>/dev/null | head -1)
           if [ -z "$MAIN_DLL" ]; then
-            # Usar el DLL mas grande
-            MAIN_DLL=$(find . -name "*.dll" -printf "%s %p\n" 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)
-            echo "Usando DLL mas grande: $MAIN_DLL"
+            MAIN_DLL=$(find /tmp/capcut -iname "VECreator.dll" 2>/dev/null | head -1)
+          fi
+          if [ -z "$MAIN_DLL" ]; then
+            MAIN_DLL=$(find /tmp/capcut -name "*.dll" -printf "%s %p\n" 2>/dev/null | sort -rn | sed -n '1p' | cut -d' ' -f2-)
           fi
           echo "MAIN_DLL=$MAIN_DLL" >> $GITHUB_ENV
           ls -lh "$MAIN_DLL" 2>/dev/null || echo "No se encontro DLL principal"
+          # Tambien guardar VECreator para analisis secundario
+          VECREATOR=$(find /tmp/capcut -iname "VECreator.dll" 2>/dev/null | head -1)
+          echo "VECREATOR=$VECREATOR" >> $GITHUB_ENV
 
       - name: Extraer strings del DLL principal
         run: |
           mkdir -p /tmp/analysis
           if [ -n "$MAIN_DLL" ] && [ -f "$MAIN_DLL" ]; then
+            cd /tmp/capcut
             strings -n 4 "$MAIN_DLL" > /tmp/analysis/all-strings.txt
             echo "Total strings: $(wc -l < /tmp/analysis/all-strings.txt)"
             # Buscar strings de interes
