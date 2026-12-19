@@ -3,7 +3,7 @@
 Fecha: 2026-12-19
 Fuente: `vesdk-lvapi.44cd84f4.wasm` (40.1 MB) + `vesdk-lvapi-opt.411c1eee.wasm` (32.8 MB) + `editor.87548950fd.js` (3.3 MB)
 Metodo: GitHub Actions (runner ubuntu-latest), wabt (wasm-objdump, wasm2wat, wasm-decompile), ripgrep
-Artifact: `capcut-web-evidence` (run 50415542662)
+Artifact: `capcut-web-evidence` (run 50420562306, decompilacion exitosa con --enable-threads)
 
 ---
 
@@ -206,18 +206,84 @@ Ambas con sus JS wrappers y workers:
 
 ---
 
-## 10. Lo que NO se encontro (pendiente)
+## 10. Decompilacion WASM exitosa (run 50420562306)
+
+Con `--enable-threads --enable-all`, `wasm-decompile` y `wasm2wat` funcionaron correctamente. El WASM es un modulo C/C++ compilado con Emscripten que usa FFmpeg (av_*) y OpenGL/WebGL (gl_*) para video y render.
+
+### Detalles del motor de render (decompilado)
+
+El motor "Amaz" (AmazingFeature) se compila como una libreria Lua + C++. El WASM contiene:
+
+**GLSL shaders embebidos** (strings de codigo shader en el binario):
+- Vertex shaders: `vertexShader(VertexInput in) -> VertexOutput`
+- Fragment shaders: `fragmentShader(FragmentInput in) -> FragmentOutput`
+- Shaders de textura: `_MainTex`, `inputImageTexture1/2/3`, `blendWeightTexture`, `levelWeightTexture`, `combineTexture`, `uvTexture`, `yTexture`, `shimmerTexture`, `glitterTexture`
+- Shaders de YUV: `uSamplerTexture`, `uSamplerTexture2`, `uSamplerTextureAlpha`
+- Uniforms: `leftIntensity`, `rightIntensity`, `mposition`, `leftTwoColorBlendMode`, `rightTwoColorBlendMode`, `u_centers[]`, `u_textureRotate`
+
+**CommandBuffer API (confirmado en decompiled)**:
+```
+self.renderCmd:drawMesh(mesh, model, material, subMeshIndex, pass, block)
+self.renderCmd:setRenderTexture(texture)
+self.renderCmd:clearRenderTexture(clearColor, clearDepth, clearColor)
+self.renderCmd:blit(source, target)
+self.renderCmd:setGlobalTexture(name, texture)
+comp.entity.scene:commitCommandBuffer(cmd)
+```
+
+**Brush2D system (decompilado)**:
+- `Amaz.Brush2DUtils.alignBBoxToResolution()`
+- `Amaz.Brush2DUtils.generateBBoxMesh()`
+- `Amaz.Brush2DDirtyFlag.Cache / Unchanged`
+- Dirty flags: Cache, Unchanged
+- Stroke rendering: cacheMesh, strokeMesh, rectMesh, cropMesh
+- Undo/redo: undoTex, redoTex, targetCache, outputTex
+- Blend en stroke: `blendScreen(textureColor2, textureColor1)`
+
+**Render textures (decompilado)**:
+- `self.redoTex = Amaz.RenderTexture()`
+- `self.undoTex = Amaz.RenderTexture()`
+- `self.outputTex`, `self.targetCache`, `self.cacheTex`
+
+**MaterialPropertyBlock (decompilado)**:
+- `block:setTexture("_MainTex", self.cacheTex)`
+- `properties:setFloat("intensity", value)`
+- `properties:setFloat("leftIntensity", value)`
+- `properties:setFloat("rightIntensity", value)`
+
+### Feature flags con descripcion (del WASM)
+
+Del WASM se extrajeron 69 feature flags con sus descripciones. Ejemplos clave:
+
+| Flag | Descripcion |
+|------|-------------|
+| `enable_script_decrypt_opt` | optimizacion de descifrado de scripts |
+| `enable_segment_xshader_reuse` | reuso de xshader en segment |
+| `enable_text_template_optimize_v0/v1` | optimizacion de text template |
+| `enable_shader_async_compile_opt` | compilacion async de shaders |
+| `enable_metal_cross_shader_cache` | cache cross-shader en Metal |
+| `enable_texture_async_load_opt` | carga async de texturas |
+| `enable_render_reduce_blit` | reduccion de blit |
+| `enable_framebuffer_fetch` | framebuffer fetch |
+| `effectab_hybird_render_pipeline` | pipeline hibrido de render |
+| `amg_material_async_shader_fix` | fix async shader de materiales |
+| `enable_create_texture_fail_fallback` | fallback en fallo de creacion de textura |
+| `enable_vrsr_reset_frame_interval` | reset de intervalo VRSR |
+
+### Lo que NO se encontro (pendiente)
 
 - `%SerializedFormat%@` parser: no se encontro en el WASM. Probablemente esta en el desktop DLL, no en el WASM web.
 - `lvve::EncryptUtils`: no se encontro en el WASM. El cifrado de drafts es del desktop.
-- Decompilacion completa del WASM: `wasm-decompile` fallo o no produjo output util. Se necesita NotDec o WaDec para decompilacion avanzada.
-- `wasm2wat` no produjo firmas (posible timeout o error en el workflow).
+- `wasm2wat` produjo output pero con error "fwrite size=1 failed, errno=32" (broken pipe por head -30). Las firmas de funciones estan en wat-functions.txt (2000 lineas).
+- Decompilacion completa del WASM: `wasm-decompile` produjo output pero las funciones son f0, f1, etc. (nombres ofuscados por Emscripten). Se necesita NotDec o WaDec para decompilacion avanzada con nombres recuperados.
+
 
 ---
 
 ## 11. Proximos pasos
 
-1. **Mejorar workflow**: instalar NotDec para decompilacion WASM avanzada. Capturar output de wasm-decompile correctamente.
-2. **PC DLL**: subir `videoeditor.dll` (63 MB) al repo Ghidra para analisis Ghidra. Buscar `%SerializedFormat%@`, render graph, shader compilation.
-3. **Meishe SDK**: descargar y analizar formato `.template`.
-4. **JS bundle profundo**: analizar `src-editor-*.js` bundles para mas APIs ocultas.
+1. **PC DLL**: subir `videoeditor.dll` (63 MB) al repo Ghidra para analisis Ghidra. Buscar `%SerializedFormat%@`, render graph, shader compilation, EncryptUtils.
+2. **Meishe SDK**: descargar y analizar formato `.template`.
+3. **JS bundle profundo**: analizar bundles adicionales para mas APIs ocultas (TTS config, export pipeline, effect chain).
+4. **NotDec/WaDec**: instalar para decompilacion WASM avanzada con nombres de funciones recuperados.
+5. **Comparar con desktop**: el WASM usa el mismo motor Amaz que el desktop (VECreator.dll). Los hallazgos del WASM aplican al desktop.
