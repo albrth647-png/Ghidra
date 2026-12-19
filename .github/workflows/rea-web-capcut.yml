@@ -78,7 +78,7 @@ jobs:
         run: |
           cd /tmp/results/wasm
           echo "=== wasm-decompile ==="
-          wasm-decompile /tmp/capcut-web/vesdk-lvapi.wasm -o /tmp/results/wasm/vesdk-lvapi-decompiled.c 2>&1 | tail -20 || true
+          wasm-decompile /tmp/capcut-web/vesdk-lvapi.wasm --enable-threads --enable-all -o /tmp/results/wasm/vesdk-lvapi-decompiled.c 2>&1 | tail -20 || true
           if [ -f /tmp/results/wasm/vesdk-lvapi-decompiled.c ]; then
             echo "Decompiled size:"
             wc -l /tmp/results/wasm/vesdk-lvapi-decompiled.c
@@ -92,7 +92,7 @@ jobs:
           else
             echo "wasm-decompile produced no output"
             echo "trying wasm-decompile with -- (no -o flag)..."
-            wasm-decompile /tmp/capcut-web/vesdk-lvapi.wasm 2>&1 | head -200 > decompiled-head.txt || true
+            wasm-decompile /tmp/capcut-web/vesdk-lvapi.wasm --enable-threads --enable-all 2>&1 | head -200 > decompiled-head.txt || true
           fi
 
       - name: wasm2wat (formato de funciones)
@@ -100,13 +100,13 @@ jobs:
         run: |
           cd /tmp/results/wasm
           echo "=== wasm2wat raw head ==="
-          wasm2wat /tmp/capcut-web/vesdk-lvapi.wasm 2>/tmp/results/wasm/wasm2wat-stderr.txt | head -30 > wat-raw-head.txt || true
+          wasm2wat /tmp/capcut-web/vesdk-lvapi.wasm --enable-threads --enable-all 2>/tmp/results/wasm/wasm2wat-stderr.txt | head -30 > wat-raw-head.txt || true
           echo "stderr:"
           head -10 /tmp/results/wasm/wasm2wat-stderr.txt 2>/dev/null || true
           echo "raw head:"
           cat /tmp/results/wasm/wat-raw-head.txt
           echo "=== filtering ==="
-          wasm2wat /tmp/capcut-web/vesdk-lvapi.wasm 2>/dev/null | grep -iE 'func |export |import ' | head -2000 > wat-functions.txt || true
+          wasm2wat /tmp/capcut-web/vesdk-lvapi.wasm --enable-threads --enable-all 2>/dev/null | grep -iE 'func |export |import ' | head -2000 > wat-functions.txt || true
           wc -l wat-functions.txt
           echo "=== sample ==="
           head -20 wat-functions.txt
