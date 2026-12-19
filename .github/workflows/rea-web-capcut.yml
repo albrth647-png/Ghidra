@@ -146,6 +146,46 @@ jobs:
       # ------------------------------------------------------------------
       # Subir solo resultados minimos
       # ------------------------------------------------------------------
+      - name: Extraer funciones clave del decompiled (filtrar)
+        if: always()
+        run: |
+          cd /tmp/results/wasm
+          if [ -f vesdk-lvapi-decompiled.c ]; then
+            echo "=== Extrayendo funciones con nombres de interes ==="
+            # Extraer bloques de funciones que contienen keywords
+            python3 - << 'PY'
+import re
+src = open('/tmp/results/wasm/vesdk-lvapi-decompiled.c').read()
+# Find function definitions: func_N or named funcs
+# Extract lines containing keywords and surrounding context
+keywords = ['render', 'shader', 'material', 'pass', 'texture', 'command', 'blend', 'uniform', 'framebuffer', 'Amaz']
+lines = src.split('\n')
+out = []
+for i, line in enumerate(lines):
+    if any(k.lower() in line.lower() for k in keywords):
+        # include 3 lines before and 5 after for context
+        start = max(0, i-3)
+        end = min(len(lines), i+6)
+        out.append(f"--- line {i+1} ---")
+        out.extend(lines[start:end])
+        out.append("")
+# Limit to 2000 lines max
+out = out[:2000]
+open('/tmp/results/wasm/decompiled-key-functions.txt','w').write('\n'.join(out))
+print("extracted lines:", len(out))
+PY
+            echo "=== Tamano del archivo filtrado ==="
+            wc -l /tmp/results/wasm/decompiled-key-functions.txt
+            wc -c /tmp/results/wasm/decompiled-key-functions.txt
+            # Borrar archivos grandes para que el artifact sea pequeno
+            rm -f /tmp/results/wasm/vesdk-lvapi-decompiled.c
+            rm -f /tmp/results/wasm/exports-full.txt
+            rm -f /tmp/results/wasm/wat-raw-head.txt
+            echo "Archivos grandes eliminados"
+          fi
+          echo "=== Archivos restantes ==="
+          find /tmp/results -type f -exec ls -lh {} \;
+
       - name: Subir evidencia minima
         if: always()
         uses: actions/upload-artifact@v4
