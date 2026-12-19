@@ -160,12 +160,28 @@ jobs:
           echo "AUDIO_DLL=$AUDIO_DLL" >> $GITHUB_ENV
           echo "AUDIO_DLL=$AUDIO_DLL"
 
+      - name: Seleccionar DLL objetivo segun target
+        run: |
+          case "${{ inputs.target }}" in
+            audioeffect) TARGET="$AUDIO_DLL" ;;
+            vecreator)   TARGET="$VECREATOR" ;;
+            videoeditor|strings|exports|all) TARGET="$MAIN_DLL" ;;
+            *) TARGET="$MAIN_DLL" ;;
+          esac
+          if [ -z "$TARGET" ] || [ ! -f "$TARGET" ]; then
+            # fallback: mayor DLL
+            TARGET=$(find /tmp/capcut -name "*.dll" -printf "%s %p\n" 2>/dev/null | sort -rn | sed -n '1p' | cut -d' ' -f2-)
+          fi
+          echo "TARGET=$TARGET" >> $GITHUB_ENV
+          echo "DLL objetivo: $TARGET"
+          ls -lh "$TARGET"
+
       - name: Extraer strings del DLL principal
         run: |
           mkdir -p /tmp/analysis
-          if [ -n "$MAIN_DLL" ] && [ -f "$MAIN_DLL" ]; then
+          if [ -n "$TARGET" ] && [ -f "$TARGET" ]; then
             cd /tmp/capcut
-            strings -n 4 "$MAIN_DLL" > /tmp/analysis/all-strings.txt
+            strings -n 4 "$TARGET" > /tmp/analysis/all-strings.txt
             echo "Total strings: $(wc -l < /tmp/analysis/all-strings.txt)"
             # Buscar strings de interes
             IFS=',' read -ra SEARCHES <<< "${{ inputs.search_strings }}"
@@ -274,9 +290,9 @@ jobs:
           done
 
       - name: Extraer exports y simbolos
-        if: ${{ (inputs.target == 'all' || inputs.target == 'exports') && env.MAIN_DLL != '' }}
+        if: ${{ (inputs.target == 'all' || inputs.target == 'exports') && env.TARGET != '' }}
         run: |
-          OBJ="$MAIN_DLL"
+          OBJ="$TARGET"
           # Extraer nombres de funciones exportadas
           nm -D "$OBJ" 2>/dev/null | grep -i 'amaz\|render\|shader\|material\|export\|encode\|mux' | head -100 > /tmp/analysis/exports.txt || true
           # Extraer simbolos
@@ -313,7 +329,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: capcut-pc-full-analysis
+          name: capcut-pc-full-analysis-${{ inputs.target }}
           path: /tmp/analysis/
           retention-days: 7
           if-no-files-found: warn
