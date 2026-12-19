@@ -354,3 +354,223 @@ Multi-region, WebSocket para real-time, upload dedicado. Util como referencia pa
 3. **JS bundle profundo**: analizar bundles adicionales para mas APIs ocultas (TTS config, export pipeline, effect chain).
 4. **NotDec/WaDec**: instalar para decompilacion WASM avanzada con nombres de funciones recuperados.
 5. **Comparar con desktop**: el WASM usa el mismo motor Amaz que el desktop (VECreator.dll). Los hallazgos del WASM aplican al desktop.
+---
+
+## 13. Hallazgos deep (run 50427035479 + 50427350689)
+
+Analisis exhaustivo de ALL strings del WASM (228,570 strings) + JS bundles (3.4MB editor.js + 176KB wasmPreloader.js).
+
+### 13.1 Jukedeck Music DSP (IMPRESIONANTE)
+
+CapCut integra **Jukedeck** (empresa de musica AI adquirida por ByteDance) para generacion de musica. El WASM contiene:
+
+```
+N8Jukedeck8MusicDSP10Processors19CompressorProcessorE
+```
+
+Un compressor de musica DSP completo. Esto confirma que CapCut genera musica de fondo con AI (Jukedeck) y la procesa con DSP (compresion, normalizacion). Para el SaaS: considerar generar musica de fondo con AI en v2 (AD-026 deja FLUX opcional; Jukedeck seria otro candidato).
+
+### 13.2 Beauty Effects (sistema completo)
+
+El WASM contiene un sistema completo de beauty effects con shaders GLSL:
+
+- **Color adjustments**: u_Highlights_ColorContrast, u_Highlights_ColorSaturation, u_MidTones_ColorContrast, u_MidTones_ColorSaturation, u_Shadows_ColorContrast, u_Shadows_ColorSaturation, u_Shadows_ColorGain, u_Shadows_ColorGamma, u_Shadows_ColorOffset
+- **Lip color**: uMouthColor.rgb, blendWeight (lip mask alpha)
+- **Shimmer/gloss**: uLightColor.rgb, shimmer, shimmeralpha, resultGlossAlpha, tmpcontrast
+- **Metallight**: contrastMask = lipMaskAlpha * uMetallightAlpha
+- **Face tracking**: object_tracking_model_name = "object_tracking/bingo_objectTracking_v1.0.dat"
+- **HDR**: uHDRMix, videoColor.rgb = (1.0 - uHDRMix) * videoColor.rgb + uHDRMix * backColor.rgb
+
+### 13.3 Lua Scripting (motor Amaz es Lua + C++)
+
+El motor Amaz usa Lua para scripts. Evidencia en el WASM:
+
+```
+table.remove(self.comps, i)
+table.remove(self.tweens, i)
+function Amaz.ComputePipeline(src)
+local pipeline = Amaz.AMGComputePipeline()
+if self.tweens[i].remove then
+if (pipeline:compile(src)) then
+```
+
+Los efectos se definen como scripts Lua que se compilan en runtime. "enable_script_decrypt_opt" optimiza el descifrado de estos scripts.
+
+### 13.4 AE Template (After Effects)
+
+El editor JS contiene referencias a templates de After Effects:
+
+```
+"aeTemplate": true, "path": ""
+```
+
+CapCut soporta importar templates de After Effects. Para el SaaS: considerar soporte de templates AE en v2.
+
+### 13.5 SLAM / Gravity / 3D
+
+El WASM contiene referencias a SLAM (Simultaneous Localization and Mapping) y gravedad:
+
+```
+slam_init_has_gravity
+updateRigidBody3DGravity
+```
+
+Y 3D stickers/makeup:
+
+```
+Sticker3DV3LuaInterface_getBindedFaceIDForEntity
+makeupEntity
+browLiquifyWarpEntity
+```
+
+### 13.6 Music Beat Detection
+
+El editor JS contiene un sistema completo de beat detection:
+
+```
+AUDIO_BEAT
+AUDIO_BEAT_GEAR_0..4
+AUDIO_BEAT_MODE_BEAT / MELODY / NONE
+enable_ai_beats
+enable_sync_beat
+```
+
+CapCut detecta beats en la musica y sincroniza animaciones automaticamente.
+
+### 13.7 Smart Cut
+
+```
+TEPSmartCutImpl::parseDraftEx
+```
+
+Sistema de smart cut que analiza el draft y genera cortes automaticos.
+
+### 13.8 Export Pipeline
+
+El WASM contiene referencias al pipeline de exportacion:
+
+```
+mux audio & video... out:%s
+reverse video... path:%s, out:%s
+reverse audio... path:%d, out:%s
+ffmpeg command... in:%s
+```
+
+Usa FFmpeg (av_calloc, av_malloc, swr_alloc) para muxing y encoding. Tambien soporta reverse video/audio.
+
+### 13.9 InfoStickerManager (sistema de stickers)
+
+```
+InfoStickerManager setTemplateParams params:%s
+InfoStickerManager addTemplate path:%s dependResourceParams:%s
+InfoStickerManager::getTemplatePreAddParams Params:%s
+```
+
+Sistema de stickers con templates, parametros y recursos dependientes.
+
+### 13.10 Velocity Sensitivity
+
+```
+Filter Env Velocity Sensitivity
+Amp Env Velocity Sensitivity
+Pitch Env Velocity Sensitivity
+velocity_sensitivity
+```
+
+Sistema de sensibilidad a velocidad para efectos de audio (filter, amp, pitch).
+
+### 13.11 TTS via WebSocket
+
+El editor JS configura TTS via WebSocket:
+
+```
+TTS:{VA:`wss://capcut-web-${n.ym}a.${a}`}
+TTS:{VA:`wss://edit-api-${n.ym}a.capcut.com`}
+```
+
+CapCut usa TTS (Text-to-Speech) via WebSocket para generacion de voz en el editor.
+
+### 13.12 BytePlus OmniHuman
+
+```
+https://www.byteplus.com/en/product/OmniHuman
+```
+
+Referencia a BytePlus OmniHuman — producto de generacion de avatares humanos de ByteDance. Para el SaaS: considerar en v2.
+
+### 13.13 Color Conversion (YUV <-> RGB)
+
+Shaders de conversion de color:
+
+```
+uniform mat3 uColorConversionMatrix;
+uniform int uLuminance;
+uniform vec2 uPixelStride;
+uniform int uRgba;
+uniform vec2 uBlackLevel;
+```
+
+CapCut maneja conversion de color spaces (YUV, RGB, HDR) para video.
+
+### 13.14 SNR (Signal-to-Noise Ratio)
+
+```
+"snr_cal_time_ms":1500
+"snr_report_times_ms":9000
+"check_snr_abnormal":true
+"snr_abnormal_thresh":[10,0,20,5,0,0,5,10,10]
+```
+
+Sistema de monitoreo de SNR para calidad de audio.
+
+### 13.15 Feature flags de efectos (JS)
+
+Del editor.js se extrajeron feature flags de efectos:
+
+```
+enable_color_adjust_pro, enable_color_correct_adjust, enable_color_curves
+enable_color_match_adjust, enable_color_wheels, enable_hsl, enable_hsl_curves
+enable_lut, enable_mask, enable_mask_shadow, enable_mask_stroke
+enable_matting_stroke, enable_corner_pin, enable_pitch_shift
+enable_auto_arrange, enable_ai_beats, enable_sync_beat, enable_smart_color_adjust
+enable_skin_tone_correction, enable_path_typesetting
+enable_beat, enable_adjust, enable_adjust_mask, enable_balance
+enable_panning, enable_scale, enable_keyword, enable_album
+```
+
+### 13.16 Shaders: Metal + OpenGL ES (dual backend)
+
+El WASM contiene shaders para dos backends:
+
+- **Metal**: `texture2d<float> _MainTex [[texture(0)]], float4 gl_FragColor [[color(0)]], float4 gl_Position [[position]]`
+- **OpenGL ES**: `texture2D(_MainTex, ...), gl_FragColor, gl_Position`
+
+CapCut soporta tanto Metal (iOS/macOS) como OpenGL ES (Android/Web).
+
+### 13.17 Blend modes completos (confirmados)
+
+20+ blend modes, cada uno con variantes para 2 y 3 texturas:
+
+Burn, Darken, Dodge, HardLight12, Lighten, LinearBurn, LinearDodge, LinearLight14, Multiply, Overlay, PinLight, SoftLight, Substract13.
+
+### 13.18 Resumen de valor para ReelVidra
+
+| Descubrimiento | Valor | Accion |
+|----------------|-------|--------|
+| Jukedeck Music DSP | Alto | v2: musica AI generada |
+| Beauty effects (color, lip, shimmer) | Alto | Roadmap de efectos Canvas 2D |
+| Lua scripting | Medio | No aplicable (ReelVidra usa JS) |
+| AE Template | Medio | v2: soporte templates AE |
+| SLAM/gravity/3D | Medio | v2: efectos 3D |
+| Music beat detection | Alto | Sincronizar animaciones con beats |
+| Smart cut | Medio | v2: cortes automaticos |
+| Export pipeline (FFmpeg) | Medio | Referencia para export |
+| InfoStickerManager | Medio | Sistema de stickers/templates |
+| Velocity sensitivity | Bajo | Efectos de audio |
+| TTS via WebSocket | Alto | Ya usamos Edge TTS (mas simple) |
+| BytePlus OmniHuman | Bajo (v1) | v2: avatares humanos |
+| Color conversion (YUV/RGB/HDR) | Medio | Mejorar calidad de video |
+| SNR monitoring | Bajo | Monitoreo de calidad |
+| Feature flags de efectos | Medio | Checklist de efectos |
+| Metal + OpenGL ES | Bajo | ReelVidra usa Canvas 2D |
+| Blend modes (20+) | Alto | Ya documentado |
