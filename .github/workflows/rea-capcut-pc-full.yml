@@ -19,6 +19,19 @@ on:
         required: false
         default: "%SerializedFormat%,EncryptUtils,Amaz,render graph,shader,MaterialPropertyBlock,CommandBuffer,Jukedeck,TTSSNR,beauty,slam"
 
+      target:
+        description: "Objetivo del run (independiente)"
+        required: false
+        type: choice
+        default: "all"
+        options:
+          - all
+          - audioeffect
+          - videoeditor
+          - vecreator
+          - strings
+          - exports
+
 jobs:
   analizar:
     runs-on: ubuntu-latest
@@ -169,7 +182,7 @@ jobs:
           fi
 
       - name: "Analizar con Ghidra: audioeffect.dll (prueba rapida)"
-        if: ${{ env.AUDIO_DLL != '' }}
+        if: ${{ (inputs.target == 'all' || inputs.target == 'audioeffect') && env.AUDIO_DLL != '' }}
         continue-on-error: true
         env:
           GHIDRA_INSTALL_DIR: /home/runner/ghidra
@@ -192,7 +205,7 @@ jobs:
           PY
 
       - name: "Analizar con Ghidra: videoeditor.dll (principal)"
-        if: ${{ env.MAIN_DLL != '' }}
+        if: ${{ (inputs.target == 'all' || inputs.target == 'videoeditor') && env.MAIN_DLL != '' }}
         continue-on-error: true
         env:
           GHIDRA_INSTALL_DIR: /home/runner/ghidra
@@ -215,7 +228,7 @@ jobs:
           PY
 
       - name: "Analizar con Ghidra: VECreator.dll (299 MB)"
-        if: ${{ env.VECREATOR != '' }}
+        if: ${{ (inputs.target == 'all' || inputs.target == 'vecreator') && env.VECREATOR != '' }}
         continue-on-error: true
         env:
           GHIDRA_INSTALL_DIR: /home/runner/ghidra
@@ -238,6 +251,7 @@ jobs:
           PY
 
       - name: Extraer strings filtrados de VECreator.dll y audioeffect.dll
+        if: ${{ inputs.target == 'all' || inputs.target == 'strings' }}
         run: |
           IFS=',' read -ra SEARCHES <<< "${{ inputs.search_strings }}"
           for pair in "VECreator:$VECREATOR" "audioeffect:$AUDIO_DLL"; do
@@ -260,7 +274,7 @@ jobs:
           done
 
       - name: Extraer exports y simbolos
-        if: ${{ env.MAIN_DLL != '' }}
+        if: ${{ (inputs.target == 'all' || inputs.target == 'exports') && env.MAIN_DLL != '' }}
         run: |
           OBJ="$MAIN_DLL"
           # Extraer nombres de funciones exportadas
