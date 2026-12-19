@@ -168,16 +168,16 @@ jobs:
         if: inputs.target == 'all' || inputs.target == 'compare'
         run: |
           cd /tmp/results/wasm
-          strings /tmp/capcut-web/vesdk-lvapi-opt.wasm | sort -u > opt-strings.txt
-          strings /tmp/capcut-web/vesdk-lvapi.wasm | sort -u > full-strings.txt
+          strings /tmp/capcut-web/vesdk-lvapi-opt.wasm | LC_ALL=C sort -u > opt-strings.txt
+          strings /tmp/capcut-web/vesdk-lvapi.wasm | LC_ALL=C sort -u > full-strings.txt
           echo "=== Full strings: $(wc -l < full-strings.txt) ==="
           echo "=== Opt strings: $(wc -l < opt-strings.txt) ==="
           # Strings solo en full (no en opt)
-          comm -23 full-strings.txt opt-strings.txt > full-only-strings.txt
+          comm -23 full-strings.txt opt-strings.txt > full-only-strings.txt || true
           echo "=== Solo en full: $(wc -l < full-only-strings.txt) ==="
           head -100 full-only-strings.txt > full-only-head.txt
           # Strings solo en opt (no en full)
-          comm -13 full-strings.txt opt-strings.txt > opt-only-strings.txt
+          comm -13 full-strings.txt opt-strings.txt > opt-only-strings.txt || true
           echo "=== Solo en opt: $(wc -l < opt-only-strings.txt) ==="
           head -100 opt-only-strings.txt > opt-only-head.txt
 
@@ -185,7 +185,7 @@ jobs:
       # JS DEEP: analisis exhaustivo
       # ------------------------------------------------------------------
       - name: Analizar JS bundles (exhaustivo)
-        if: inputs.target == 'all' || inputs.target == 'js-deep'
+        if: always() && (inputs.target == 'all' || inputs.target == 'js-deep')
         run: |
           cd /tmp/capcut-js
           echo "=== URLs ==="
@@ -217,7 +217,7 @@ jobs:
           wc -l /tmp/results/js/webgl-render-refs.txt
 
       - name: Extraer strings unicos de JS (top)
-        if: inputs.target == 'all' || inputs.target == 'js-deep'
+        if: always() && (inputs.target == 'all' || inputs.target == 'js-deep')
         run: |
           cd /tmp/capcut-js
           # Extraer todas las strings entre comillas (min 4 chars)
