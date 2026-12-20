@@ -112,11 +112,11 @@ jobs:
           GHIDRA_INSTALL_DIR: /home/runner/ghidra
           # Tiempo maximo para import + auto-analisis de Ghidra.
           # Binarios grandes (>100 MB) pueden necesitar horas; el limite del job es 6 h (360 min).
-          REA_GHIDRA_STARTUP_TIMEOUT_MS: '18000000'
+          REA_GHIDRA_STARTUP_TIMEOUT_MS: '20000000'
           # Heap JVM para Ghidra (el runner tiene ~7 GB RAM). Subir si hay OOM.
           GHIDRA_HEADLESS_MAXMEM: '6G'
           # Desactivar analizadores pesados que dominan el tiempo en binarios grandes.
-          REA_GHIDRA_DISABLED_ANALYZERS: 'Decompiler Parameter ID,Decompiler Switch Analysis,DWARF'
+          REA_GHIDRA_DISABLED_ANALYZERS: 'Decompiler Parameter ID,Decompiler Switch Analysis,DWARF,Shared Return Calls'
         run: |
           set -o pipefail
           rea analyze "$OBJ_PATH" \
