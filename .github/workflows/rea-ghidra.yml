@@ -11,9 +11,13 @@ name: REA-Ghidra
 on:
   workflow_dispatch:
     inputs:
+      url:
+        description: "URL directa del binario a analizar (se descarga en el runner)"
+        required: false
+        type: string
       objetivo:
-        description: "Ruta del binario dentro del repo (ej: objetivos/miapp)"
-        required: true
+        description: "Ruta del binario dentro del repo (ej: objetivos/miapp). Ignorado si se da url."
+        required: false
         type: string
       detalle:
         description: "Nivel de detalle de la Evidence"
@@ -72,17 +76,32 @@ jobs:
           GHIDRA_INSTALL_DIR: /home/runner/ghidra
         run: set -o pipefail && rea doctor --provider ghidra --json > "$RUNNER_TEMP/doctor.json"
 
-      - name: Identidad del objetivo
+      - name: Descargar o localizar objetivo
+        env:
+          URL: ${{ inputs.url }}
+          OBJETIVO: ${{ inputs.objetivo }}
         run: |
-          OBJ="$GITHUB_WORKSPACE/${{ inputs.objetivo }}"
-          if [ ! -f "$OBJ" ]; then
-            echo "ERROR: no existe el objetivo: $OBJ"
-            echo "Subelo primero a la ruta indicada."
+          set -e
+          if [ -n "$URL" ]; then
+            echo "Descargando binario desde URL..."
+            mkdir -p "$RUNNER_TEMP/target"
+            curl -fL --retry 3 -o "$RUNNER_TEMP/target/binary" "$URL"
+            OBJ="$RUNNER_TEMP/target/binary"
+            echo "Descargado: $(ls -lh "$OBJ")"
+          elif [ -n "$OBJETIVO" ]; then
+            OBJ="$GITHUB_WORKSPACE/$OBJETIVO"
+            if [ ! -f "$OBJ" ]; then
+              echo "ERROR: no existe el objetivo: $OBJ"
+              exit 1
+            fi
+          else
+            echo "ERROR: debes indicar 'url' o 'objetivo'"
             exit 1
           fi
           file "$OBJ"
           sha256sum "$OBJ"
           ls -la "$OBJ"
+          echo "OBJ_PATH=$OBJ" >> "$GITHUB_ENV"
 
       - name: Analizar
         env:
@@ -99,7 +118,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$REA_GHIDRA_CHECKPOINT_DIR"
-          rea analyze "$GITHUB_WORKSPACE/${{ inputs.objetivo }}" \
+          rea analyze "$OBJ_PATH" \
             --provider ghidra --json > "$RUNNER_TEMP/evidencia.json"
           wc -c "$RUNNER_TEMP/evidencia.json"
 
