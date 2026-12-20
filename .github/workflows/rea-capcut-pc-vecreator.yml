@@ -181,16 +181,17 @@ jobs:
 
       - name: "Analizar con Ghidra: VECreator.dll (299 MB)"
         if: ${{ env.TARGET != '' }}
-        continue-on-error: true
         env:
           GHIDRA_INSTALL_DIR: /home/runner/ghidra
-          GHIDRA_HEADLESS_MAXMEM: '12G'
-          REA_GHIDRA_STARTUP_TIMEOUT_MS: '9000000'
-          REA_GHIDRA_CHECKPOINT_DIR: /tmp/rea-checkpoint
+          GHIDRA_HEADLESS_MAXMEM: '6G'
+          REA_GHIDRA_STARTUP_TIMEOUT_MS: '20000000'
+          REA_GHIDRA_DISABLED_ANALYZERS: 'Decompiler Parameter ID,Decompiler Switch Analysis,DWARF,Shared Return Calls,Function Start Search,Stack'
         run: |
           set -o pipefail
-          echo "=== Ghidra VECreator: $VECREATOR ==="
-          rea analyze "$VECREATOR" --provider ghidra --json > /tmp/analysis/evidencia_vecreator.json 2>&1 || true
+          echo "=== Ghidra VECreator: $TARGET ==="
+          ls -lh "$TARGET"
+          rea analyze "$TARGET" --provider ghidra --json > /tmp/analysis/evidencia_vecreator.json 2>&1 || true
+          echo "=== Resultado ==="
           python3 - <<'PY'
           import json
           p = '/tmp/analysis/evidencia_vecreator.json'
@@ -198,9 +199,15 @@ jobs:
               d = json.load(open(p))
               print('vecreator status:', d.get('error') or 'ok', 'code:', d.get('code', ''))
               print('provider:', (d.get('details', {}).get('diagnostics', {}) or {}).get('provider_version', ''))
+              if d.get('error'):
+                  print('message:', d.get('message', ''))
           except Exception as e:
-              print('vecreator evidence:', e)
+              print('vecreator evidence parse error:', e)
+              import os
+              sz = os.path.getsize(p) if os.path.exists(p) else 0
+              print('file size:', sz)
           PY
+          wc -c /tmp/analysis/evidencia_vecreator.json 2>/dev/null || echo "No evidencia"
 
       - name: Listar todos los DLLs y sus tamaños
         run: |
