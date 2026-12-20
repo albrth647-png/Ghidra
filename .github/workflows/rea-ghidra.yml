@@ -117,11 +117,8 @@ jobs:
           GHIDRA_HEADLESS_MAXMEM: '6G'
           # Desactivar analizadores pesados que dominan el tiempo en binarios grandes.
           REA_GHIDRA_DISABLED_ANALYZERS: 'Decompiler Parameter ID,Decompiler Switch Analysis,DWARF'
-          # Directorio de checkpoint para recuperar el ultimo save exitoso tras un timeout.
-          REA_GHIDRA_CHECKPOINT_DIR: ${{ runner.temp }}/ghidra-checkpoint
         run: |
           set -o pipefail
-          mkdir -p "$REA_GHIDRA_CHECKPOINT_DIR"
           rea analyze "$OBJ_PATH" \
             --provider ghidra --json > "$RUNNER_TEMP/evidencia.json"
           wc -c "$RUNNER_TEMP/evidencia.json"
@@ -133,6 +130,5 @@ jobs:
           name: rea-evidencia
           path: |
             ${{ runner.temp }}/evidencia.json
-            ${{ runner.temp }}/ghidra-checkpoint
           retention-days: 7
           if-no-files-found: warn
