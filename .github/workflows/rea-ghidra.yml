@@ -56,7 +56,7 @@ jobs:
           path: ~/ghidra
           key: ghidra-12.2-2c2cd776
 
-      - name: Instalar Ghidra 12.1.4
+      - name: Instalar Ghidra 12.2
         run: |
           if [ ! -d "$HOME/ghidra" ]; then
             curl -fsSL -o "$RUNNER_TEMP/ghidra.zip" \
